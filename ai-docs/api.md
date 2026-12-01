@@ -21,7 +21,7 @@ API 需要 `ENABLE_ADMIN=yes`；部署仍受既有连接、SBA 和 connected 执
 | ownerActor | 64 位小写十六进制 owner ID，取自已验签的人类管理会话 `ownerId`；不能由 API 客户端选择 |
 | keySha256 | 对完整原始 key（含 `sbk_` 前缀）的 UTF-8 字节计算 SHA-256，64 位小写十六进制 |
 | issuedAt | 已到达的正安全整数时间，Unix epoch 毫秒 |
-| expiresAt | 大于当前时间且不超过 issuedAt 后 90 天的安全整数时间，Unix epoch 毫秒 |
+| expiresAt | `null` 表示永久 key，不自动过期；限时 key 使用大于当前时间且不超过 issuedAt 后 90 天的安全整数，Unix epoch 毫秒；此字段不可省略 |
 
 客户端原始 key 为 `sbk_` 加 32 字节密码学随机值的 64 位小写十六进制；不能用口令、
 示例常量或应用版本生成。服务端只保存 hash，原始 key 仅由客户端秘密存储持有。
@@ -32,7 +32,11 @@ API 需要 `ENABLE_ADMIN=yes`；部署仍受既有连接、SBA 和 connected 执
 API 不直接返回云凭据，但获准部署的固定应用代码仍会在执行端取得其所需云和业务凭据；
 应按可选择连接和可部署代码的完整权限范围保管此 key，资源清单不是凭据沙箱。
 
-移除 secret、移除 origin 或使授权到期会拒绝后续 API 调用；轮换 hash 或时间窗口使旧
+永久 key 持续有效，直到管理员显式撤销或轮换；它不自动续期，也不因客户端或进程重启
+失效。永久 key 泄露后的可用时间没有自然上限，应限制本机文件读取权限并按需撤销。
+不要用极远将来时间、`0`、字符串 `"null"` 或省略字段来表示永久。
+
+移除 secret、移除 origin 或使限时授权到期会拒绝后续 API 调用；轮换 hash 或时间窗口使旧
 CSRF 和确认凭据失效。它们不取消已接受任务、收回已交付的一次性许可或撤销云供应商凭据。
 已接受任务继续保留，可经当前授权或正常管理站核对；不要因 key 到期重建任务。
 
@@ -43,6 +47,27 @@ CSRF 和确认凭据失效。它们不取消已接受任务、收回已交付的
 所有 POST 必须另有 `Content-Type: application/json`、`Origin: <SBA_API_ORIGIN>` 和
 `x-csrf-token: <session.csrf>`。先 `GET /api/v1/session` 取得 `csrf`、`ownerId` 及
 `authentication: {type: 'deployment-api-key', expiresAt}`；会话不返回 key 或 hash。
+永久 key 的会话返回 `expiresAt: null`；这不改变下面部署计划的两分钟确认有效期。
+
+## 交给其他 AI 使用
+
+将 API origin、受限本机凭据文件路径及本页交给受信任的 AI。凭据文件可采用 UTF-8 JSON：
+
+```json
+{"origin":"https://deployment-api.example.invalid","apiKey":"<本机秘密存储中的原始 key>","issuedAt":1780000000000,"expiresAt":null}
+```
+
+AI 从文件读取 `apiKey` 到内存，只在该精确 HTTPS origin 的 Authorization header 中发送；
+不回显密钥、不把它写入 URL、命令行参数、仓库、会话报告或应用输入。读取后先调用
+`GET /api/v1/session`，再读取连接、资源与服务索引。文件里的期限是客户端元数据，
+实际授权以服务端配置及 session 响应为准；文件存在不代表服务端已启用或 key 仍有效。
+
+密钥提供技术权限，不替代用户对具体服务、版本、目标及部署/更新操作的业务授权。
+AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先查询，UNKNOWN 不重放。
+更新时必须从当前服务快照取得 `instance.id` 和 `previousTaskId`，不能猜测或复用旧 head。
+下表和后续流程是实际调用合同；不要尝试连接写入、删除或恢复等未开放接口。
+
+## 可用接口
 
 | 方法与路径 | 输入或用途 |
 | --- | --- |

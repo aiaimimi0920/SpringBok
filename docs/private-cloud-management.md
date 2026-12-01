@@ -30,8 +30,9 @@ JWKS只从固定团队/cdn-cgi/access/certs获取，3秒/64KiB限制，不跟随
 
 ### 独立 API key 部署入口
 
-`/api/v1` 使用 [API key 共享参考](../ai-docs/api.md) 中的独立 HTTPS origin、固定 owner
-与最长 90 天 grant，不依赖 Access JWT。缺配置默认拒绝；管理 origin、管理静态页和
+`/api/v1` 使用 [API key 共享参考](../ai-docs/api.md) 中的独立 HTTPS origin 与固定 owner
+grant，不依赖 Access JWT。`expiresAt: null` 明确表示永久 key；限时 grant 仍最长 90 天。
+两者都可通过移除服务端授权或轮换 hash 撤销。缺配置默认拒绝；管理 origin、管理静态页和
 `/api/admin` 的 Access 边界保持。它与固定实例的 Access 机器委托分开，不继承管理站
 全部权限，不开放连接写入、删除、修复和恢复。配置授权、线上启用与业务验收分别核实。
 

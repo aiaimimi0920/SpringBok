@@ -5,8 +5,9 @@
 
 ## 已处理范围
 
-- 增加独立 `/api/v1` API key 入口，固定 owner、只存 hash、最长 90 天，复用已有计划、
+- 增加独立 `/api/v1` API key 入口，固定 owner、只存 hash，复用已有计划、
   确认、持久任务、一次性派发/许可与认证回执；配置及调用合同由 `ai-docs/api.md` 共享。
+  首版限时 grant 最长 90 天；API-02 按用户授权增加 `expiresAt: null` 的可撤销永久 key。
 - v1 机器委托只在原资源身份完整相同时采用刷新后的登记 revision，保留新鲜度和 CAS。
 - 新独立验证使用当前受信 executor，配置失败不消费唯一资格；已有 child 保持原 pin。
 - GitHub 目录上游不可用按失败返回，不伪装成应用声明 invalid。

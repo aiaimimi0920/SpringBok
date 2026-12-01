@@ -31,7 +31,8 @@ function deploymentGrant(env) {
     !keys.every(key => Object.hasOwn(grant, key)) ||
     ![grant.ownerActor, grant.keySha256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) ||
     !Number.isSafeInteger(grant.issuedAt) || grant.issuedAt <= 0 || grant.issuedAt > now ||
-    !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now || grant.expiresAt > grant.issuedAt + maximumLifetime) throw new Error('disabled');
+    (grant.expiresAt !== null && (!Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now ||
+      grant.expiresAt > grant.issuedAt + maximumLifetime))) throw new Error('disabled');
   return { origin, grant };
 }
 

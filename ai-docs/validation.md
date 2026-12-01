@@ -2,7 +2,7 @@
 
 ## 离线合同检查
 
-在 SpringBok 仓库根运行 Node.js 22；以下命令不联网、不执行入口、不创建资源：
+在 SpringBok 仓库根运行 Node.js 22；以下命令不联网、不创建云资源。示例检查只读取文件；文档测试在 Windows 还会执行仅返回 failed 的教学 PowerShell 入口，不执行云写：
 
 ```sh
 node pages/check-example.mjs

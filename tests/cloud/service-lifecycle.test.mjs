@@ -51,6 +51,25 @@ test('directory preflight skips deep reads only for absent trees and still valid
     assert.equal(state.dispatches,0);
   } finally { await f.close(); }
 });
+test('directory upstream commit and blob failures are rejected rather than classified as invalid SBA', async () => {
+  const { f, github, service, state } = await serviceFixture();
+  try {
+    const prior = state.provider; let unavailable = '';
+    state.provider = (request, context) => unavailable && new URL(request.url).pathname.includes(unavailable) ? new Response(null, { status: 503 }) : prior(request, context);
+    for (const path of ['/git/commits/', '/git/blobs/']) {
+      unavailable = path;
+      const response = await service('application', { github, repository: 'owner/repo', sourceSha });
+      assert.equal(response.status, 409, `${path}: ${response.text}`);
+      assert.equal(response.json().status, undefined);
+    }
+    unavailable = '';
+    const invalid = await service('application', { github, repository: 'owner/broken', sourceSha });
+    assert.equal(invalid.status, 200); assert.equal(invalid.json().status, 'invalid');
+    const absent = await service('application', { github, repository: 'owner/empty', sourceSha });
+    assert.equal(absent.status, 200); assert.equal(absent.json().status, 'absent');
+    assert.equal(state.dispatches, 0);
+  } finally { await f.close(); }
+});
 test('same instance updates using SBA update, original configuration/resources and exact receipt; restart retains both versions', async () => {
   const { f, github, service, input, state, submit, machine, receipt, api } = await serviceFixture();
   try {

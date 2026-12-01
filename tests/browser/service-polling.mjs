@@ -4,7 +4,7 @@ import { serviceBrowser, ready } from './service-fixture.mjs';
 // Actual page, synthetic instance reads. No provider dispatch or deployment writes.
 const suite = await serviceBrowser(), { page, auth, requests, state, errors } = suite;
 const entries = ['complete', 'active'].map((id, index) => ({ id, taskId: id, createdAt: Date.now() + index }));
-let activeStatus = 'running', verification = null;
+let activeStatus = 'running', verification = null, failActiveRead = false;
 auth.intercept = async route => {
   const request = route.request(), path = new URL(request.url()).pathname;
   if (path === '/api/admin/deployments/services') {
@@ -12,8 +12,13 @@ auth.intercept = async route => {
   }
   if (path.endsWith('/service-state')) {
     const { instanceId } = request.postDataJSON();
+    if (instanceId === 'active' && failActiveRead) { await route.fulfill({ status: 503, json: { error: 'synthetic-unavailable' } }); return true; }
     const status = instanceId === 'active' ? activeStatus : 'succeeded';
-    await route.fulfill({ json: { status, taskId: instanceId, job: { status, request: { applicationVersion: '1.0.0', sourceSha: 'a'.repeat(40) } }, ...(instanceId === 'active' && verification ? { verification } : {}) } }); return true;
+    const instance = { id: instanceId, action: 'deploy', environment: 'test', application: { name: instanceId, version: '1.0.0', sourceSha: 'a'.repeat(40), repository: 'owner/repo' } };
+    const capabilities = Object.fromEntries(['canUpdate', 'canPreview', 'canDelete', 'canRetire', 'canReconcileDeletion', 'canResume', 'canRestart', 'canVerify', 'canRepair'].map(key => [key, true]));
+    await route.fulfill({ json: { status, taskId: instanceId, instance, ...capabilities,
+      job: { status, request: { applicationVersion: '1.0.0', sourceSha: 'a'.repeat(40) }, result: { checks: [{ id: 'historical-result', passed: true }] } },
+      ...(instanceId === 'active' && verification ? { verification } : {}) } }); return true;
   }
   return false;
 };
@@ -49,7 +54,22 @@ try {
   const terminal = count('service-state');
   await page.clock.runFor(15000);
   assert.equal(count('service-state'), terminal, 'all terminal states must stop polling');
+  const active = page.locator('[data-instance-id="active"]');
+  assert.equal(await active.getByRole('button', { name: '验证可用性', exact: true }).isEnabled(), true);
+  assert.equal(await active.getByRole('button', { name: '退役登记', exact: true }).isEnabled(), true);
+  failActiveRead = true;
+  await page.evaluate(() => dispatchEvent(new Event('visibilitychange')));
+  await active.locator('.service-status').filter({ hasText: '读取失败' }).waitFor();
+  assert.equal(await active.locator('.service-status').getAttribute('data-tone'), 'error');
+  assert.equal(await active.getByText('可用性已验证', { exact: true }).count(), 0, 'a historical successful verification must not mask an unavailable read');
+  for (const label of ['升级', '预升级测试', '删除']) assert.equal(await active.getByRole('button', { name: label, exact: true }).isDisabled(), true);
+  for (const label of ['验证可用性', '退役登记', '核对删除结果', '继续部署', '重新派发', '修复']) assert.equal(await active.getByRole('button', { name: label, exact: true }).count(), 0);
+  await active.getByRole('button', { name: '详情', exact: true }).click();
+  await active.getByText('验证回执', { exact: true }).click();
+  assert.match(await active.textContent(), /verification/);
+  await active.getByText('最近回执', { exact: true }).click();
+  assert.match(await active.textContent(), /historical-result/);
   assert.equal(state.dispatches, 0);
   assert.deepEqual(errors, []);
-  console.log('PASS active-only polling: terminal exclusion, no repeated list fetch, verification, hidden/resume, terminal stop, zero dispatches');
+  console.log('PASS active-only polling: terminal exclusion, no repeated list fetch, verification, hidden/resume, terminal stop, stale capability rejection and preserved receipts, zero dispatches');
 } finally { await suite.close(); }

@@ -83,7 +83,7 @@ export async function serviceCatalog(vault, owner, kind, input) {
         const application = await readApplication(vault.env, repository, version.sourceSha, token, true);
         result = application ? { ...application, status: 'ready', branch: version.label ?? null } : { repository, sourceSha: version.sourceSha, status: 'absent' };
       } catch (error) {
-        if (error.message === 'SBA_GITHUB_RESPONSE_INVALID') throw error;
+        if (error.message === 'github-upstream-unavailable') throw error;
         result = { repository, sourceSha: version.sourceSha, status: 'invalid', errorCode: 'SBA_DECLARATION_UNSUPPORTED' };
       }
     }

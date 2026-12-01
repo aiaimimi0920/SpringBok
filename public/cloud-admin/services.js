@@ -166,8 +166,8 @@ function renderInstances() {
       }
     }
     const label = instance?.action === 'destroy-preview' || state?.job?.request?.context?.cleanup ? ({ running: '正在清理', failed: '清理失败', unknown: '清理结果未确认' })[status] : null;
-    const availability = state?.verification?.status === 'succeeded' && !state?.deletion;
-    const verifying = ['dispatching','dispatched','running'].includes(state?.verification?.status);
+    const availability = status !== 'unavailable' && state?.verification?.status === 'succeeded' && !state?.deletion;
+    const verifying = status !== 'unavailable' && ['dispatching','dispatched','running'].includes(state?.verification?.status);
     const badge = element('span', availability ? '可用性已验证' : verifying ? '验证中' : label ?? statusText(status), 'service-status'); badge.dataset.tone = availability ? 'success' : statusTone(status);
     const resource = element('div', resourceCountText(instance), 'service-bindings');
     if (instance?.connections) {
@@ -326,7 +326,7 @@ async function refreshInstances(activeOnly = false) {
         const state = await request(api + 'service-state', { instanceId: id, reconcile: true });
         if (!current(version)) return; states.set(id, state); renderInstances();
         if (state.status !== 'deleted') await loadUsage(state.instance, version);
-      } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
+      } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, canVerify: false, canRetire: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
     });
   } catch (error) { if (current(version)) notice(error.message, 'error'); }
   finally {

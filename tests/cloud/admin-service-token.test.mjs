@@ -181,6 +181,33 @@ test('two distinct delegated update confirmations cannot fork the approved origi
   assert.equal((await call('reconcile', { taskId: loser.taskId })).status, 409);
 });
 
+test('delegated v1 updates use refreshed registration revisions only for the exact original resource identity', async t => {
+  const x = await scopedFixture(t), { f, a, plan, resource, session, input } = x;
+  const vault = await object(f, 'CONNECTIONS', 'connections/v1/' + a.ownerActor);
+  await vault.patchResource(resource.id, { checkedAt: Date.now() - 300001 });
+  const expired = await plan();
+  assert.equal(expired.status, 409, expired.text);
+  assert.equal(expired.json().error, 'resource-listing-expired', 'machine access never bypasses freshness');
+  const listed = (await f.call('/api/admin/resources', { ...session, body: {
+    action: 'discover', connectionId: input.cloudflare.id, kind: 'd1', cursor: '',
+  } })).json();
+  const registered = (await f.call('/api/admin/resources', { ...session, body: {
+    action: 'register', connectionId: input.cloudflare.id, kind: 'd1', listingId: listed.id, resourceId: resource.remoteId,
+  } })).json().resource;
+  assert.equal(registered.id, resource.id);
+  assert.equal(registered.revision, resource.revision + 1);
+  const fresh = await plan();
+  assert.equal(fresh.status, 200, fresh.text);
+  assert.deepEqual(fresh.json().draft.resources.database, { id: resource.id, revision: registered.revision });
+  assert.equal(fresh.json().plan.resources.database.remoteId, resource.remoteId);
+  for (const field of ['connectionId', 'connectionRevision', 'accountId', 'kind', 'remoteId', 'name']) {
+    await vault.patchResource(resource.id, { [field]: field === 'connectionRevision' ? resource[field] + 1 : 'changed' });
+    assert.equal((await plan()).status, 409, field + ' cannot be rebound by a registration refresh');
+    await vault.patchResource(resource.id, { [field]: resource[field] });
+  }
+  assert.equal(x.state.dispatches, 1, 'reads and registration never dispatch the update');
+});
+
 test('service access defaults closed, strictly validates signed shape and never accepts raw client headers', async t => {
   const f = await adminFixture(); t.after(() => f.close());
   assert.equal((await f.call('/api/admin/sba/state', { token: f.jwt(claims()) })).status, 403);

@@ -8,6 +8,7 @@ export function sameProof(value, expected) {
 export async function signSession(session, purpose, value) {
   const key = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', encode(session.proofKey ?? session.token)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const context = [purpose, session.origin, session.actor, value];
+  if (session.apiKey) context.push(['deployment-api-key', session.apiKey.keySha256, session.apiKey.issuedAt, session.apiKey.expiresAt]);
   if (session.automation) context.push(['access-service-token', session.automation.clientId, session.automation.issuedAt, session.automation.expiresAt]);
   if (session.automation?.deployment) context.push(session.automation.deployment);
   return hex(await crypto.subtle.sign('HMAC', key, encode(JSON.stringify(context))));

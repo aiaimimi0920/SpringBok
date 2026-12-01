@@ -25,6 +25,7 @@ GET  /api/admin/nodes/<nodeId>/heartbeat
 
 1. 每次 daemon 生成随机 bootId；read 取得当前角色代次，start 以 `previousGeneration` 做 compare-and-set 并分配下一代次。read 输入只取一次，丢 start 响应重送同一 bootId/前代次；不重新读取并夺取另一会话。
 2. start 本身不记录心跳、不刷新 receivedAt，保留前代次最新样本。旧 sample/旧 start 在新会话建立后拒绝；同一代次只接受严格递增 sequence，同一最新序号/采样时间的精确重送返回原样本及原 receivedAt。
+   新代次不能重用仍被保留的 latest 样本 bootId；当前会话的精确 start 重送仍幂等，避免中间空会话导致旧启动身份重新成为当前会话。
 3. 不同代次也不能绕过每角色最小 30 秒接收间隔；提前的新样本返回 `deferred` 且不写入。客户端保留原 pending 样本，下次循环发送原输入；网络丢包同样重送原输入，不伪造新采样/接收时间。
 4. 代次是云端受权会话顺序，不能证明客户端的 OS 启动时间。两个安装复用同一角色材料时，新 CAS 会话可能使旧心跳冲突并停止旧进程；本项不把它声明为跨安装任务仲裁。既有凭据复制限制仍有效。
 

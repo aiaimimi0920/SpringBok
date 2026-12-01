@@ -39,8 +39,18 @@ export async function automationTask(env, session, taskId) {
   return plan;
 }
 
-// Derive the draft exclusively from the trusted original task. No connection/resource listing,
+// Derive the draft exclusively from the trusted original task. No caller-visible connection/resource listing,
 // caller-selected configuration, administrator bootstrap, floating ref or new-instance path.
+async function resourceReferences(vault, owner, resources) {
+  const current = new Map((await vault.resourceSnapshot(owner)).resources.map(row => [row.id, row]));
+  return Object.fromEntries(Object.entries(resources).map(([key, prior]) => {
+    const row = current.get(prior.id);
+    requireSba(row && ['id', 'connectionId', 'connectionRevision', 'accountId', 'kind', 'remoteId', 'name']
+      .every(field => row[field] === prior[field]));
+    return [key, { id: row.id, revision: row.revision }];
+  }));
+}
+
 async function updateDraft(env, session) {
   const { plan, vault } = await automationAnchor(env, session), scope = session.automation.deployment;
   if(scope.cancellation)requireSba((await cancellationState(env,session)).status==='cancelled-before-reservation');
@@ -48,7 +58,7 @@ async function updateDraft(env, session) {
   const draft = { action: 'preview', github: plan.connections.github, cloudflare: plan.connections.cloudflare,
     repository: scope.repository, sourceSha: scope.sourceSha, environment: plan.policy.environment,
     values: Object.fromEntries(declaration.fields.map(field => [field.path.join('.'), field.path.reduce((value, key) => value?.[key], plan.configuration)])),
-    resources: automatic ? {} : Object.fromEntries(Object.entries(plan.resources).map(([key, value]) => [key, { id: value.id, revision: value.revision }])),
+    resources: automatic ? {} : await resourceReferences(vault, session.actor, plan.resources),
     instance: { id: scope.instanceId, previousTaskId: scope.previousTaskId },
     ...(automatic ? { accounts: Object.fromEntries(declaration.accounts.slice(1).map(account => [account.key, plan.accounts[account.key].connection])) } : {}) };
   return { draft, vault };

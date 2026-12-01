@@ -64,9 +64,9 @@ unknown，不允许再次恢复或新建任务绕过。已有 bootstrap、creati
 
 ## 预升级 context 与 lifecycle
 
-preview context 恰好包含 source、resources、urls。source 包含 instanceId、taskId、sourceSha、applicationVersion、environment、configuration、resources、resultDigest。源 environment 必须不同；新资源不能与源资源身份重叠。
+preview context 恰好包含 source、resources、urls。source 包含 instanceId、taskId、sourceSha、applicationVersion、environment、configuration、resources、resultDigest。源 environment 必须不同；新资源不能与源资源身份重叠。含 domain 资源时 urls 为 1–8 个唯一 HTTPS origin 且须匹配域名资源；仅含 worker/pages 目标而未声明 domain 时 urls 为空数组。完整预升级请求编码不超过 48 KiB。
 
-destroy-preview context 恰好包含 instanceId、previewTaskId、resultDigest、resources。资源清单 1–20 项，每项包含 key、kind、accountId、remoteId、name；kind 可为 d1、kv、worker、r2、domain、pages、github-actions。含 domain 资源时 urls 为 1–8 个唯一 HTTPS origin 且须匹配域名资源；仅含 worker/pages 目标而未声明 domain 时 urls 为空数组。完整预升级请求编码不超过 48 KiB。
+destroy-preview context 恰好包含 instanceId、previewTaskId、resultDigest、resources，不含 urls。资源清单 1–20 项，每项包含 key、kind、accountId、remoteId、name；kind 可为 d1、kv、worker、r2、domain、pages、github-actions。完整清理请求同样不超过 48 KiB。
 
 仅 preview 的 source.resources 还可包含只读 email-routing 身份，其 remoteId 为
 `email-routing:<32位zoneId>`、accountId 为 Cloudflare 账号。可写 context.resources 和
@@ -149,6 +149,10 @@ passed check 解释成无写入。平台的上下文是执行证据，不代替�
 秘密为 verification-not-applicable；在途任务、陈旧 head、preview 和 verify 自身不适用。
 验证成功不改写 repair 或原部署回执，不提升 UNKNOWN，也不释放其未知资源锁。此能力
 已随 SUITE-06 发布控制面；平台上线和源码回归通过不是应用修复或线上验证回执。
+
+创建新的独立 verification child 时，使用当前受信的执行器 pin 与 runner origin，并保留
+父应用固定 SHA、版本与配置；配置无效时不消费唯一验证 reservation。已有 child 继续
+读取其持久执行器身份和一次性许可，不因之后的 pin 轮换重建或重派发。
 
 平台普通服务删除不是 manifest 中的第七个 destroy 动作；不要自行发明接口。删除流程核对平台持有的资源身份并由用户明确确认。R2 删除、邮件引用检查、catch-all 先解绑及普通 delete-unknown 的只读核对收尾支持与限制见 [部署声明](deployment.md)；核对仅在原清单全部不存在后释放原 claim，不赋予重新删除权限。本地测试通过不代表控制面已发布或真实实例已清理。
 

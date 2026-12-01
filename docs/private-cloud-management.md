@@ -28,6 +28,13 @@ JWKS只从固定团队/cdn-cgi/access/certs获取，3秒/64KiB限制，不跟随
 不包含CONTROL_TOKEN/NODE_TOKEN/JWT；前端仅拿会话绑定的CSRF和短期确认凭据。
 节点/node/poll、/node/report仍用独立NODE_TOKEN，不能管理页面、准备或提交任务。
 
+### 独立 API key 部署入口
+
+`/api/v1` 使用 [API key 共享参考](../ai-docs/api.md) 中的独立 HTTPS origin、固定 owner
+与最长 90 天 grant，不依赖 Access JWT。缺配置默认拒绝；管理 origin、管理静态页和
+`/api/admin` 的 Access 边界保持。它与固定实例的 Access 机器委托分开，不继承管理站
+全部权限，不开放连接写入、删除、修复和恢复。配置授权、线上启用与业务验收分别核实。
+
 ## 固定操作与持久化
 
 GET /api/admin/state读取记录；POST /api/admin/preview只计算计划、不写任务或审计。

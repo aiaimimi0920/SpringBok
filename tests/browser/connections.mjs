@@ -9,10 +9,11 @@ let browser;
 try {
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1280, height: 950 } }), errors = [];
-  let token = f.jwt(), posts = 0;
+  let token = f.jwt(), posts = 0, connectionReads = 0, holdWrite = null;
   await context.route('**/*', async route => {
     const request = route.request(); assert.equal(new URL(request.url()).origin, origin);
-    if (request.method() === 'POST') posts++;
+    if (request.method() === 'POST') { posts++; const hold = holdWrite; holdWrite = null; if (hold) await hold(); }
+    else if (new URL(request.url()).pathname === '/api/admin/connections') connectionReads++;
     const response = await f.mf.dispatchFetch(request.url(), { method: request.method(), headers: { ...request.headers(), 'cf-access-jwt-assertion': token },
       ...(request.postData() === null ? {} : { body: request.postData() }) });
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
@@ -62,9 +63,28 @@ try {
   assert.doesNotMatch(await page.locator('body').textContent(), new RegExp(fakeToken));
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
   await page.screenshot({ path: join(directory, 'connections-mobile.png'), fullPage: true });
+  state.reject = false;
+  let releaseWrite;
+  const held = new Promise(resolve => { holdWrite = async () => { resolve(); await new Promise(release => { releaseWrite = release; }); }; });
+  const beforePosts = posts, beforeReads = connectionReads;
+  await page.locator('#connections-list li[data-state="failed"]').getByRole('button', { name: '重新验证', exact: true }).click();
+  await held;
+  await page.evaluate(() => {
+    dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  assert.equal(await page.locator('#connections-list li').count(), 0);
+  assert.equal(await page.locator('#connection-save').isDisabled(), true);
+  assert.equal(connectionReads, beforeReads, 'a restored page must wait for the outstanding mutation to settle');
+  releaseWrite();
+  await page.getByText('连接已刷新', { exact: true }).waitFor();
+  assert.equal(await page.locator('#connections-list li').count(), 2);
+  assert.equal(await page.locator('#connection-save').isEnabled(), true);
+  assert.equal(posts, beforePosts + 1, 'page restoration must never replay the mutation');
+  assert.equal(connectionReads, beforeReads + 1, 'mutation settlement must drain the pending read-only refresh once');
   await page.locator('#connection-token').fill(fakeToken); token = 'invalid'; await page.locator('#connections-refresh').click();
   await page.getByText('身份验证失败，请重新登录', { exact: true }).waitFor();
   assert.equal(await page.locator('#connection-token').inputValue(), ''); assert.equal(await page.locator('#connection-save').isDisabled(), true);
   assert.equal(await page.locator('#connections-list li').count(), 0); assert.deepEqual(errors, []);
-  console.log('PASS Chrome + workerd connection settings: two providers, single submit, reload, secret clearing, disable/cancel, failed verification, expired identity, mobile; synthetic providers only');
+  console.log('PASS Chrome + workerd connection settings: two providers, single submit, reload, secret clearing, disable/cancel, failed verification, pending mutation page restoration without replay, expired identity, mobile; synthetic providers only');
 } finally { await browser?.close(); await f.close(); }

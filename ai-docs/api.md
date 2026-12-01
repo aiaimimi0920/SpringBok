@@ -1,0 +1,98 @@
+# 使用 API key 部署
+
+此入口供受控脚本或服务端调用 SpringBok；浏览器仍使用管理站的 Cloudflare Access。
+API key 可以在已配置的连接、资源与秘密 profile 上计划和提交首次部署、同实例更新，
+查询任务并触发独立验证。它不提供连接或凭据配置、隔离预升级、删除、修复、导入与恢复。
+源码实现和本地合成验证不代表线上已启用，也不代表具体应用已完成真实部署验收。
+
+## 管理员配置
+
+先通过正常管理站建立 GitHub、Cloudflare 连接及需要的资源登记、业务秘密 profile。
+将独立 HTTPS hostname 路由到同一个 Worker，设置精确 origin `SBA_API_ORIGIN`，不带
+末尾斜杠、路径或查询。它必须不同于 `ADMIN_ORIGIN` 和 `SBA_POLICY.runnerOrigin`。
+管理 hostname 的 Access 保护保持；不能为管理站增加广泛 Bypass 来开放 API。
+独立 API hostname 使用本页的 key 认证，不能对它自动附加浏览器 Access Cookie。
+
+API 需要 `ENABLE_ADMIN=yes`；部署仍受既有连接、SBA 和 connected 执行开关及绑定约束。
+通过受控 secret 注入流程设置 `SBA_DEPLOYMENT_API`，严格包含以下四个字段：
+
+| 字段 | 约束 |
+| --- | --- |
+| ownerActor | 64 位小写十六进制 owner ID，取自已验签的人类管理会话 `ownerId`；不能由 API 客户端选择 |
+| keySha256 | 对完整原始 key（含 `sbk_` 前缀）的 UTF-8 字节计算 SHA-256，64 位小写十六进制 |
+| issuedAt | 已到达的正安全整数时间，Unix epoch 毫秒 |
+| expiresAt | 大于当前时间且不超过 issuedAt 后 90 天的安全整数时间，Unix epoch 毫秒 |
+
+客户端原始 key 为 `sbk_` 加 32 字节密码学随机值的 64 位小写十六进制；不能用口令、
+示例常量或应用版本生成。服务端只保存 hash，原始 key 仅由客户端秘密存储持有。
+一个配置只授权一个 owner；拥有 key 即可对该 owner 的现有连接执行本页允许的部署，
+不是单仓库或单实例授权。需要固定实例、固定提交的窄范围委托时，使用
+[Access 限时机器委托](integration.md)。空 owner 保险库与已有 owner 隔离，
+不会自动继承其他人的连接。不要把 key 传给应用 SBA、写入 URL、公开配置、日志或制品。
+API 不直接返回云凭据，但获准部署的固定应用代码仍会在执行端取得其所需云和业务凭据；
+应按可选择连接和可部署代码的完整权限范围保管此 key，资源清单不是凭据沙箱。
+
+移除 secret、移除 origin 或使授权到期会拒绝后续 API 调用；轮换 hash 或时间窗口使旧
+CSRF 和确认凭据失效。它们不取消已接受任务、收回已交付的一次性许可或撤销云供应商凭据。
+已接受任务继续保留，可经当前授权或正常管理站核对；不要因 key 到期重建任务。
+
+## 请求与路由
+
+每个请求使用 `Authorization: Bearer sbk_<64位小写十六进制>`，不携带 Cookie、查询参数
+或外站 Origin。此入口不提供 CORS；浏览器 fetch 上下文仅接受 `Sec-Fetch-Site: none`。
+所有 POST 必须另有 `Content-Type: application/json`、`Origin: <SBA_API_ORIGIN>` 和
+`x-csrf-token: <session.csrf>`。先 `GET /api/v1/session` 取得 `csrf`、`ownerId` 及
+`authentication: {type: 'deployment-api-key', expiresAt}`；会话不返回 key 或 hash。
+
+| 方法与路径 | 输入或用途 |
+| --- | --- |
+| GET /api/v1/connections | 当前 owner 的公开连接快照，无凭据 |
+| GET /api/v1/resources | 当前 owner 的资源登记快照 |
+| GET /api/v1/deployments | 任务索引 |
+| GET /api/v1/deployments/services | 服务索引 |
+| POST /api/v1/deployments/catalog | `{github, cursor}`；github 为 `{id, revision}`，首次 cursor 为 `""` |
+| POST /api/v1/deployments/versions | `{github, repository, cursor}` |
+| POST /api/v1/deployments/application | `{github, repository, sourceSha}`；null 读取默认分支 HEAD，返回固定 SHA |
+| POST /api/v1/deployments/plan | 下文应用读取或部署草稿 |
+| POST /api/v1/deployments/submit | 仅 `{taskId, draft, plan, expiresAt, confirmation}` |
+| POST /api/v1/deployments/state | `{taskId}`；读取原任务 |
+| POST /api/v1/deployments/reconcile | `{taskId}`；核对原派发与认证回执，不重派发 |
+| POST /api/v1/deployments/service-state | `{instanceId, reconcile}`，reconcile 为布尔值 |
+| POST /api/v1/deployments/verify | `{instanceId, previousTaskId}`，previousTaskId 为所选当前部署 head |
+
+其他路径、方法及动作拒绝；不能把 `/api/admin` 的其他能力替换前缀后使用。
+缺失或错误 key 返回 401；禁用配置、来源或路由越权返回 403；不满足计划、状态或
+输入合同通常返回 409，既有部署开关关闭可返回 503。响应不含秘密，不以 HTTP 200
+单独判断执行成功。
+
+## 计划、确认与执行
+
+1. 读取连接、资源和应用，固定 40 位小写十六进制 `sourceSha`。目录读取不等于部署授权。
+2. 可用 `{action: 'application', github, repository, sourceSha}` 调用 plan，读取 manifest
+   与部署声明。github 及资源引用使用服务器刚返回的 `{id, revision}`。
+3. 部署草稿包含 `action: 'preview'`、`github`、`repository`、`sourceSha`、`cloudflare`、
+   `environment`、`values`、`resources`。这里 preview 表示写入前的计划，并非执行 SBA
+   的隔离 preview 动作。v2 由声明创建资源，resources 为空对象；v1 绑定已登记资源。
+   v1 资源登记的 checkedAt 必须在五分钟内，计划和首次提交均检查；过期返回
+   `resource-listing-expired`。GET 快照不刷新登记，available 也不代表新鲜度。须在管理站
+   重新发现并登记，再取当前引用；API key 不能自行刷新登记或绕过时效。
+   其他账号用 accounts，域名用 domains，业务秘密用 applicationSecrets，初始化管理员
+   用 administrator；均沿用管理站合同，仅传引用与公开值，不能传明文秘密。
+4. 按实际授权审阅返回的账号、目标、资源、固定应用与执行器及公开配置；
+   `executionEnabled` 为 false 时不能执行。两分钟确认窗口内，从响应中精确取
+   `taskId`、`draft`、`plan`、`expiresAt`、`confirmation` 提交。不要整包回传
+   `executionEnabled`，也不要改写计划字段。
+5. 保存 taskId，先查 state，再按需 reconcile。平台持久化 reservation、执行 lane、
+   一次性派发与许可，重复相同提交不会增加执行。网络响应未知时先查询原 taskId，
+   不自动重新计划、改 ID 或重发写入。
+6. 读取认证回执；`deployed-unverified` 表示已部署但尚未业务验收。独立 verify 仍固定
+   所选应用 SHA、版本与配置；新验证 child 使用当前受信执行器，已有 child 保留原 pin。
+
+同实例更新在部署草稿增加 `instance: {id, previousTaskId}`，锁定原连接、仓库、资源与
+配置；应用 ID 相同，新版本严格递增且 SHA 不同。update 仍须备份并通过
+`backup-created`、`data-preserved` 检查。UNKNOWN、准备失败、冲突与修复走现有管理流程，
+此 key 不授予绕过锁或恢复权限。应用字段与执行结果见 [部署声明](deployment.md)和
+[请求与生命周期](lifecycle.md)。
+
+实现入口为 `cloud/deployment-key.mjs`；合同与完整合成部署链在
+`tests/cloud/deployment-key.test.mjs`。不自动执行本文描述的云配置或业务部署。

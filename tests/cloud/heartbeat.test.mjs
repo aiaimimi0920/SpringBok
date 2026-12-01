@@ -48,6 +48,12 @@ test('workerd persists independent roles, exact sample replay, reboot CAS and cl
     const bootId = randomUUID(), started = await heartbeatCall(f, n.roles.execute, 'start', { protocolVersion: 2, bootId, previousGeneration: 1 }); assert.equal(started.result.generation, 2);
     const rebootEarly = await heartbeatCall(f, n.roles.execute, 'sample', { ...execute.input, bootId, generation: 2 }); assert.equal(rebootEarly.result.status, 'deferred');
     assert.equal((await f.call(n.path, { token: n.token })).json().roles.execute.sample.bootId, execute.input.bootId);
+    const rebootState = await rpc(f, n.context, 'inspect');
+    await heartbeatCall(f, n.roles.execute, 'start', { protocolVersion: 2, bootId: execute.input.bootId, previousGeneration: 2 }, 409);
+    assert.deepEqual(await rpc(f, n.context, 'inspect'), rebootState);
+    assert.equal((await heartbeatCall(f, n.roles.execute, 'read', { protocolVersion: 2 })).result.generation, 2);
+    assert.deepEqual(await heartbeatCall(f, n.roles.execute, 'start', { protocolVersion: 2, bootId, previousGeneration: 1 }), started);
+    assert.deepEqual(await rpc(f, n.context, 'inspect'), rebootState);
     await heartbeatCall(f, n.roles.execute, 'start', { protocolVersion: 2, bootId: execute.input.bootId, previousGeneration: 0 }, 409);
     await heartbeatCall(f, n.roles.execute, 'sample', execute.input, 409);
     await rpc(f, n.context, 'damage', ['heartbeat-age', 'execute', 90000]);

@@ -18,6 +18,7 @@ SpringBok 是运行在 **Cloudflare Workers** 上的部署控制平台。当前�
   [执行架构](docs/execution-architecture.md)、[服务生命周期](docs/service-lifecycle.md)。
 - **连接和启用**：[连接与资源](docs/deployment-connections-plan.md)、
   [管理鉴权](docs/private-cloud-management.md)。文档不是生产执行授权。
+- **脚本部署**：[API key 部署](ai-docs/api.md)，独立入口、固定 owner，沿用计划、确认和认证回执。
 - **贡献与安全**：[AGENTS.md](AGENTS.md)、[安全质量基线](docs/security-quality-baseline.md)、
   [安全政策](SECURITY.md)。提交前审查 AI/Pages 两个入口的实际影响。
 

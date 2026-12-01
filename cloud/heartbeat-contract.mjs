@@ -49,7 +49,7 @@ export function heartbeatTransition(state, role, operation, value, now) {
       requireHeartbeat(value.previousGeneration === generation - 1);
       return { state, changed: false, result: { generation, bootId: current.bootId } };
     }
-    requireHeartbeat(value.previousGeneration === generation && generation < Number.MAX_SAFE_INTEGER && (!current || (now >= current.startedAt && (!current.latest || now >= current.latest.receivedAt))));
+    requireHeartbeat(value.previousGeneration === generation && generation < Number.MAX_SAFE_INTEGER && (!current || (now >= current.startedAt && (!current.latest || (now >= current.latest.receivedAt && value.bootId !== current.latest.bootId)))));
     const next = { generation: generation + 1, bootId: value.bootId, startedAt: now, latest: current?.latest ?? null };
     return { state: { ...state, [role]: next }, changed: true, result: { generation: next.generation, bootId: next.bootId } };
   }

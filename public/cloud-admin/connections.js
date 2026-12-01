@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-let session = null, rows = [], generation = 0, controller = null, busy = false, pendingDisable = null, pendingRotate = null, returnFocus = null;
+let session = null, rows = [], generation = 0, controller = null, busy = false, pendingRefresh = false, pendingDisable = null, pendingRotate = null, returnFocus = null;
 const states = { verified: '只读验证通过', failed: '验证失败，不可用', disabled: '已停用' };
 const checks = { 'account-read': 'Cloudflare 账号读取', 'github-account-read':'GitHub 账户身份读取', 'repository-actions-read': 'GitHub 仓库及 Actions 读取', 'verification-failed': '凭据、权限或平台连接异常', 'credential-unavailable': '密钥存储不可用，请联系管理员' };
 function notice(text, tone = 'info') { $('connection-status').textContent = text; $('connection-status').dataset.tone = tone; }
@@ -60,13 +60,13 @@ function restoreTriggerFocus() {
   target?.focus();
 }
 function invalidate() {
-  generation++; controller?.abort(); controller = null; session = null; rows = []; clearSecret(); pendingDisable = null; pendingRotate = null; returnFocus = null;
+  generation++; controller?.abort(); controller = null; session = null; rows = []; pendingRefresh = false; clearSecret(); pendingDisable = null; pendingRotate = null; returnFocus = null;
   if ($('connection-disable-dialog').open) $('connection-disable-dialog').close();
   if ($('connection-rotate-dialog').open) $('connection-rotate-dialog').close();
   $('connection-identity').textContent = '需要重新验证管理员身份'; $('connections-list').replaceChildren(); controls();
 }
 async function refresh() {
-  if (busy) return; invalidate(); const version = generation; controller = new AbortController(); notice('读取连接…');
+  if (busy) { pendingRefresh = true; return; } invalidate(); const version = generation; controller = new AbortController(); notice('读取连接…');
   try {
     const response = await fetch('/api/admin/state', { credentials: 'same-origin', redirect: 'error', signal: controller.signal });
     if (!response.ok) throw new Error('身份验证失败，请重新登录');
@@ -93,7 +93,11 @@ async function mutate(body) {
       notice(error.message, 'error');
     }
     return false;
-  } finally { body.token = undefined; busy = false; controls(); if (version === generation && session) render(); }
+  } finally {
+    body.token = undefined; busy = false; controls();
+    if (pendingRefresh) void refresh();
+    else if (version === generation && session) render();
+  }
 }
 $('connection-form').addEventListener('submit', event => {
   event.preventDefault(); if (busy || !session?.connectionsEnabled) return;

@@ -351,11 +351,10 @@ export class ConnectionVault extends DurableObject {
       return this.ctx.storage.transactionSync(() => {
         this.guard(owner); const current = JSON.parse(this.row(input.id).metadata);
         if (current.revision !== input.revision || current.state === 'disabled') throw new Error('stale connection');
+        const expectedChildren = new Map(derived.map(item => [item.id, item.expectedRevision])), currentChildren = children();
+        if (currentChildren.length !== derived.length || currentChildren.some(child => expectedChildren.get(child.id) !== child.metadata.revision)) throw new Error('stale connection');
         this.ctx.storage.sql.exec('UPDATE connections SET metadata=?,sealed=? WHERE id=?', JSON.stringify(next), resealed, input.id);
         for (const item of derived) {
-          const live = this.row(item.id); if (!live) continue;
-          const liveMeta = JSON.parse(live.metadata);
-          if (liveMeta.state === 'disabled' || liveMeta.revision !== item.expectedRevision) continue;
           if (item.sealed) this.ctx.storage.sql.exec('UPDATE connections SET metadata=?,sealed=? WHERE id=?', JSON.stringify(item.next), item.sealed, item.id);
           else this.ctx.storage.sql.exec('UPDATE connections SET metadata=? WHERE id=?', JSON.stringify(item.next), item.id);
         }

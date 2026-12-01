@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { adminRequest } from './admin.mjs';
 import { isSbaMachineRequest } from './sba-api.mjs';
 import { connectedMachineRouter } from './connected-api.mjs';
+import { isDeploymentKeyRequest, deploymentKeyRequest } from './deployment-key.mjs';
 export { SbaDeployment } from './sba-store.mjs';
 export { ConnectedDeployment, DeploymentLocks } from './connected-store.mjs';
 export { ConnectionVault } from './connections-store.mjs';
@@ -40,6 +41,7 @@ async function body(request, maximum = 2048, accepts = null) {
 }
 export default {
   async fetch(request, env) {
+    if (isDeploymentKeyRequest(request, env)) return deploymentKeyRequest(request, env, body);
     if (isSbaMachineRequest(request, env)) return connectedMachineRouter(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/join/')) return nodeEnrollmentRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/identity/')) return nodeCredentialRequest(request, env, body);

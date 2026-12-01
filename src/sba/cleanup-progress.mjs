@@ -1,6 +1,6 @@
 // Partial cleanup is opt-in. Evidence is derived from a completed authenticated parent, never from form input.
-import { repairCleanupContext, cleanupRepairRequest } from './cleanup-repair.mjs';
-import { validatePreviewResult } from './preview.mjs';
+import { repairCleanupContext } from './cleanup-repair.mjs';
+import { validateResult } from './contract.mjs';
 
 const requireValue = value => { if (!value) throw new Error('SBA_REPAIR_INVALID'); };
 const task = value => typeof value === 'string' && /^dc-[a-f0-9]{32}$/.test(value);
@@ -27,12 +27,9 @@ export function validateCleanupProgress(request) {
     Number.isSafeInteger(value.permitAt) && value.permitAt > 0 &&
     (value.journalTaskId === null || task(value.journalTaskId) && value.journalTaskId !== request.taskId));
   const parent = value.parentResult;
-  requireValue(parent && parent.schemaVersion === 3 && parent.taskId === request.context.parentTaskId &&
-    parent.sourceSha === request.previous.sourceSha && parent.applicationVersion === request.previous.applicationVersion &&
-    ['destroy-preview', 'repair'].includes(parent.action) && ['failed', 'unknown'].includes(parent.status) &&
-    parent.errorCode === request.context.errorCode && Array.isArray(parent.checks) && parent.checks.length <= 30 &&
-    parent.checks.every(row => row && Object.keys(row).length === 2 && typeof row.id === 'string' &&
-      /^[a-z][a-z0-9-]{1,62}$/.test(row.id) && typeof row.passed === 'boolean'));
-  requireValue(Object.keys(parent).every(key => ['schemaVersion', 'taskId', 'action', 'sourceSha', 'applicationVersion', 'status', 'checks', 'errorCode', 'lifecycle'].includes(key)));
-  validatePreviewResult(parent, cleanupRepairRequest(request));
+  requireValue(parent && ['destroy-preview', 'repair'].includes(parent.action) &&
+    ['failed', 'unknown'].includes(parent.status) && parent.errorCode === request.context.errorCode);
+  // Only validate the parent result here; validating its request would recurse through inherited progress.
+  validateResult(parent, { ...request, taskId: request.context.parentTaskId, action: parent.action, ...request.previous,
+    context: parent.action === 'repair' ? request.context : request.context.cleanup.context });
 }

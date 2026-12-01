@@ -40,6 +40,9 @@ GitHub 连接与仓库锁定为原实例，不能用它切换服务或仓库。�
 
 ## 固定实例的限时机器更新委托
 
+需要用独立 API key 完成首次部署、更新与查询时，使用 [API key 部署](api.md)。
+下述 Access Service Token 是另一种固定实例、固定提交、最长 24 小时的较窄委托。
+
 人类管理员的 Access JWT 在验签、issuer/audience 和邮箱名单检查通过后，最长接受
 30 天有效期；这只是 Worker 校验上限，不会修改 Access 边缘会话策略，也不表示 WARP
 连接可替代登录。机器 JWT 与下述显式委托仍各自最多 24 小时，不继承人类会话上限。
@@ -48,6 +51,8 @@ GitHub 连接与仓库锁定为原实例，不能用它切换服务或仓库。�
 24 小时的 Access Service Token 委托。批准精确绑定实例、原 parent task、仓库与完整
 新 commit SHA；不接受浮动引用。机器 plan 仅提交实例与原 parent，平台从原任务复用
 配置、资源和连接，再按正常确认、一次性派发/许可、业务回执执行 update。
+v1 登记资源可使用管理员刷新后的当前 revision，但 ID、连接及其 revision、账号、kind、
+remoteId 与 name 必须与原部署完全一致；仍须满足五分钟新鲜度及提交时 CAS，不能借刷新替换资源。
 
 委托配置 `SBA_AUTOMATION_ACCESS` 的 `deployment` 基础字段精确为
 `{ instanceId, previousTaskId, repository, sourceSha }`；两个 task/instance ID 为完整
@@ -63,6 +68,10 @@ verification child，verify 只能验证该 update；原 parent 不再是 latest
 同一实例的其他历史任务也不在查询权限内。旧版 SBA 委托不会自动获得这些新权限。
 完整 scope 绑定 CSRF/confirmation；刷新有效 Access JWT 不改变 proof，修改批准使旧 proof
 失效。原 owner、邮箱策略和 Access 验签保持；撤销或到期后旧 proof 不独立授权。
+
+所有 POST 保留精确管理站 `Origin`、`Content-Type: application/json` 和 session 返回的
+`x-csrf-token`。submit 只取 plan 响应的 `{taskId, draft, plan, expiresAt, confirmation}`，
+不把 `executionEnabled` 整包回传，也不能改写 draft 或 plan。
 
 委托不是 CI 例外或业务验收。凭据仅放受控环境或 OS 加密存储，禁止进入源码、URL、
 日志及公开制品；无需继续使用时禁用专用 token，且不能自动续期。
@@ -82,6 +91,8 @@ bootstrap 和任何 SBA 表并写同一记录。迟到 reserve/initialize/begin 
 原取消记录。已存在 reservation 即停止，即使尚无 run/permit；
 不移交实例头、不释放锁、不删除历史，不扩展成一般 unknown 恢复。两侧完成后，仍须为
 同实例、同 SHA 从原 parent 新建短时计划，正常确认、一次派发并独立核验回执。
+调用方必须核对返回 `status === 'cancelled-before-reservation'` 及匹配的原任务身份；
+HTTP 200 或仅一侧 fence 成功不足以判定取消完成。
 
 ## 完成清单
 

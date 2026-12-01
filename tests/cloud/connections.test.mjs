@@ -139,6 +139,32 @@ test('derived repository recheck uses the current parent credential, never the r
   }finally{await f.close();}
 });
 
+test('parent token rotation rejects a concurrently rechecked child without partially updating either connection', async () => {
+  const { f, state } = await connectionsFixture(); let release;
+  try {
+    const session = await auth(f), replacement = 'rotated-synthetic-token-abcdef123456';
+    const parent = (await post(f, session, { action: 'connect', id: randomUUID(), name: 'synthetic', provider: 'github', accountId: '', token: fakeToken })).connections[0];
+    const child = (await post(f, session, { action: 'use-repository', id: parent.id, revision: parent.revision, repository: 'owner/repo' })).connection;
+    let started, verifications = 0;
+    const observed = new Promise(resolve => { started = resolve; }), hold = new Promise(resolve => { release = resolve; });
+    state.onRequest = () => {
+      if (state.requests.at(-1).url === 'https://api.github.com/user' && ++verifications === 2) {
+        state.hold = hold; started();
+      }
+    };
+    const rotating = f.call(path, { ...session, body: { action: 'rotate', id: parent.id, revision: parent.revision, token: replacement } });
+    await observed;
+    state.onRequest = null; state.hold = null;
+    const verified = (await post(f, session, { action: 'verify', id: child.id, revision: child.revision })).connection;
+    release(); assert.equal((await rotating).status, 409);
+    const connections = (await f.call(path, session)).json().connections;
+    assert.deepEqual(connections.find(row => row.id === parent.id), parent);
+    const retained = connections.find(row => row.id === child.id);
+    assert.deepEqual(retained, { ...verified, deploymentAvailable: true }); assert.equal(retained.revision, child.revision + 1);
+    assert.equal(retained.parentRevision, parent.revision); assert.equal(retained.state, 'verified'); assert.equal(retained.deploymentAvailable, true);
+  } finally { state.onRequest = null; state.hold = null; release?.(); await f.close(); }
+});
+
 test('in-place token rotation preserves working credential on 422, rotates atomically and supports v2 vault keyrings', async () => {
   const { f, state } = await connectionsFixture();
   try {

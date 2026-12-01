@@ -3,6 +3,7 @@
   "pages": [
     { "id": "index", "title": "项目介绍", "source": "pages/content/index.md", "group": "开始" },
     { "id": "quickstart", "title": "接入流程", "source": "ai-docs/integration.md", "group": "开始" },
+    { "id": "api", "title": "API key 部署", "source": "ai-docs/api.md", "group": "开始" },
     { "id": "files", "title": "文件结构", "source": "ai-docs/files.md", "group": "SBA 参考" },
     { "id": "manifest", "title": "执行清单", "source": "ai-docs/manifest.md", "group": "SBA 参考" },
     { "id": "deployment", "title": "部署声明", "source": "ai-docs/deployment.md", "group": "SBA 参考" },

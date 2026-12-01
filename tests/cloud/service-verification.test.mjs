@@ -42,3 +42,39 @@ test('failed verification does not promote unknown and active deployment cannot 
     assert.equal(result.job.status,'unknown');assert.equal(result.verification.status,'failed');assert.equal(result.canUpdate,false);assert.equal(result.canDelete,false);
   }finally{await f.close();}
 });
+
+test('verification validates the current executor before reservation and keeps its pin across later rotations',async()=>{
+  const {f,state,api,preview,submit,machine,receipt,auth}=await connectedFixture();
+  try{
+    const plan=await preview();assert.equal((await submit(plan)).status,200);
+    const originalRequest=structuredClone(state.request);
+    receipt(await(await machine()).json());
+    const original=(await api('reconcile',{taskId:plan.taskId})).json();assert.equal(original.job.status,'succeeded');
+    const body={instanceId:plan.taskId,previousTaskId:plan.taskId};
+    f.bindings.SBA_CONNECTED_EXECUTOR_SHA='invalid';await f.restart();
+    assert.equal((await api('verify',body)).status,409);assert.equal(state.dispatches,1);
+    const parentNamespace=await f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+    assert.equal(await parentNamespace.get(parentNamespace.idFromName('connected/v1/'+plan.taskId)).verification(auth.ownerId),null);
+    const verificationSha='c'.repeat(40);
+    f.bindings.SBA_CONNECTED_EXECUTOR_SHA=verificationSha;await f.restart();state.runStatus='in_progress';
+    const results=await Promise.all([api('verify',body),api('verify',body)]);assert.ok(results.every(result=>result.status===200),JSON.stringify(results));
+    assert.equal(state.dispatches,2);assert.equal(state.executorSha,verificationSha);
+    assert.equal(state.request.action,'verify');assert.equal(state.request.sourceSha,originalRequest.sourceSha);
+    assert.equal(state.request.repository,originalRequest.repository);assert.equal(state.request.environment,originalRequest.environment);
+    assert.deepEqual(state.request.configuration,originalRequest.configuration);
+    assert.deepEqual(state.request.previous,{sourceSha:originalRequest.sourceSha,applicationVersion:originalRequest.applicationVersion});
+    const verifyId=state.request.taskId;
+    f.bindings.SBA_CONNECTED_EXECUTOR_SHA='d'.repeat(40);await f.restart();
+    const existing=await api('verify',body);assert.equal(existing.status,200,existing.text);assert.equal(existing.json().taskId,verifyId);
+    assert.equal(state.dispatches,2);assert.equal(state.executorSha,verificationSha);
+    const namespace=await f.mf.getDurableObjectNamespace('CONNECTED_TASKS'),child=namespace.get(namespace.idFromName('connected/v1/'+verifyId));
+    const saved=(await child.bootstrap(auth.ownerId)).plan;
+    assert.equal(saved.policy.github.executorSha,verificationSha);assert.equal(saved.verificationOf,plan.taskId);
+    assert.equal(saved.operation.instanceId,plan.taskId);assert.equal(saved.operation.previousTaskId,plan.taskId);
+    assert.deepEqual(saved.application,plan.plan.application);assert.deepEqual(saved.configuration,plan.plan.configuration);
+    const permit=await machine();assert.equal(permit.status,200);
+    receipt(await permit.json());
+    const ready=(await api('service-state',{instanceId:plan.taskId,reconcile:true})).json();
+    assert.equal(ready.verification.status,'succeeded');assert.deepEqual(ready.job,original.job);assert.equal(state.dispatches,2);
+  }finally{await f.close();}
+});

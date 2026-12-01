@@ -13,8 +13,8 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const approval = () => ({ ownerActor, keySha256: digest(rawKey), issuedAt: Date.now() - 1000, expiresAt: Date.now() + 3600000 });
 const submitBody = ({ executionEnabled, ...body }) => body;
 
-async function apiFixture(t) {
-  const grant = approval();
+async function apiFixture(t, { permanent = false } = {}) {
+  const grant = permanent ? { ...approval(), issuedAt: Date.now() - 365 * 86400000, expiresAt: null } : approval();
   const fixture = await serviceFixture({ SBA_API_ORIGIN: apiOrigin, SBA_DEPLOYMENT_API: JSON.stringify(grant) });
   const { f } = fixture;
   t.after(() => f.close());
@@ -75,15 +75,17 @@ test('deployment API configuration defaults closed and requires an independent e
   }
 });
 
-test('deployment API grant requires exactly four valid fields and at most ninety days', async t => {
+test('deployment API grant requires four valid fields and finite grants retain the ninety day limit', async t => {
   const { call, configure, grant } = await apiFixture(t), now = Date.now();
   for (const value of [
     null, [], { ...grant, extra: true }, { ...grant, ownerActor: 'raw-owner' },
     { ...grant, keySha256: rawKey }, { ...grant, keySha256: 'A'.repeat(64) },
     { ...grant, issuedAt: 0 }, { ...grant, issuedAt: now + 60000 }, { ...grant, issuedAt: 1.5 },
     { ...grant, expiresAt: now - 1 }, { ...grant, expiresAt: Number.MAX_SAFE_INTEGER + 1 },
+    { ...grant, expiresAt: false }, { ...grant, expiresAt: 'null' }, { ...grant, expiresAt: 0 },
     { ...grant, expiresAt: grant.issuedAt + 90 * 86400000 + 1 },
     (({ keySha256, ...rest }) => rest)(grant),
+    (({ expiresAt, ...rest }) => rest)(grant),
   ]) {
     await configure({ SBA_DEPLOYMENT_API: JSON.stringify(value) });
     const response = await call('/api/v1/session');
@@ -93,6 +95,18 @@ test('deployment API grant requires exactly four valid fields and at most ninety
   await configure({ SBA_DEPLOYMENT_API: JSON.stringify({ ...grant, expiresAt: grant.issuedAt + 90 * 86400000 }) });
   assert.equal((await call('/api/v1/session')).status, 200);
   await configure({ SBA_DEPLOYMENT_API: 'x'.repeat(2049) });
+  assert.equal((await call('/api/v1/session')).status, 403);
+});
+
+test('deployment API permanent grants explicitly use null and remain revocable after restart', async t => {
+  const { grant, session, call, configure, f } = await apiFixture(t, { permanent: true });
+  const first = await session();
+  assert.deepEqual(first.authentication, { type: 'deployment-api-key', expiresAt: null });
+  await f.restart();
+  assert.equal((await session()).csrf, first.csrf);
+  await configure({ SBA_DEPLOYMENT_API: JSON.stringify({ ...grant, expiresAt: Date.now() + 3600000, issuedAt: Date.now() - 1000 }) });
+  assert.notEqual((await session()).csrf, first.csrf);
+  await configure({ SBA_DEPLOYMENT_API: '' });
   assert.equal((await call('/api/v1/session')).status, 403);
 });
 
@@ -176,7 +190,7 @@ test('deployment API key rotation, window changes and revocation invalidate old 
   const planned = await post('plan', input, first.csrf);
   assert.equal(planned.status, 200, planned.text);
   const plan = submitBody(planned.json());
-  const changed = { ...grant, issuedAt: grant.issuedAt - 1000, expiresAt: grant.expiresAt + 1000 };
+  const changed = { ...grant, issuedAt: grant.issuedAt - 1000, expiresAt: null };
   await configure({ SBA_DEPLOYMENT_API: JSON.stringify(changed) });
   const next = await session();
   assert.notEqual(next.csrf, first.csrf);
@@ -209,8 +223,8 @@ test('deployment API configured owner is isolated and cannot be selected through
   assert.equal(state.dispatches, 0);
 });
 
-test('deployment API discovery, fixed plans, submit, permit, receipt, update and verification preserve the existing execution chain', async t => {
-  const { f, call, session, post, input, github, state, machine, receipt } = await apiFixture(t), auth = await session();
+test('deployment API permanent key discovery, deploy, update and verification preserve the existing execution chain', async t => {
+  const { f, call, session, post, input, github, state, machine, receipt } = await apiFixture(t, { permanent: true }), auth = await session();
   const catalog = await post('catalog', { github, cursor: '' }, auth.csrf);
   assert.equal(catalog.status, 200, catalog.text);
   assert.equal(catalog.json().items.length, 4);

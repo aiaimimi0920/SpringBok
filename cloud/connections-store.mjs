@@ -184,6 +184,7 @@ export class ConnectionVault extends DurableObject {
     sbaPolicy({...this.env,SBA_POLICY:JSON.stringify(policy)});
     const plan={application,policy,connections:{github:input.github,cloudflare:input.cloudflare},resources,configuration,...(automatic??{})};
     if(input.instance)plan.operation=await updateOperation(this,owner,input.instance,plan,input.domainMigration?Object.keys(input.domains):null);
+    if(input.domainMigration)plan.operation.domainSelections=structuredClone(input.domains);
     return {...plan,digest:await sbaDigest({application,policy,connections:plan.connections,resources,...(automatic?{accounts:plan.accounts,credentials:plan.credentials}:{}),...(plan.applicationSecrets?{applicationSecrets:plan.applicationSecrets}:{}),...(plan.operation?{operation:plan.operation}:{})})};
   }
   deploymentGuard(owner){
@@ -197,6 +198,7 @@ export class ConnectionVault extends DurableObject {
       this.deploymentGuard(owner);const sql=this.ctx.storage.sql,prior=sql.exec('SELECT record FROM connection_deployments WHERE task=?',taskId).toArray()[0];
       requireSba(!this.deploymentCancellation(owner,taskId));
       const record={taskId,digest:plan.digest,connections:plan.connections,accountId:null,createdAt:Date.now(),service:serviceSummary(taskId,plan)};
+      if(plan.operation?.domainMigration)record.domainMigration={selections:plan.operation.domainSelections,edges:plan.operation.domainMigration};
       assertNotRetired(this,owner,record.service.id);
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。
       const cloudflare=this.row(plan.connections.cloudflare.id);requireSba(cloudflare);record.accountId=JSON.parse(cloudflare.metadata).target;

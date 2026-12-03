@@ -6,6 +6,9 @@ import { deploymentIdentities, legacyIdentities } from './deployment-ownership.m
 import { openToken } from './connections-crypto.mjs';
 import { applicationRepository, readApplication } from './service-catalog.mjs';
 import { serviceEntries } from './service-instance.mjs';
+import { resolveDeploymentDomains } from './deployment-domains.mjs';
+import { setDeploymentValue } from './deployment-contract.mjs';
+import { migrationEdges } from './domain-migration.mjs';
 
 export function recoverableFirstPreparation(record) {
   const preparation = record?.preparation, plan = preparation?.intent;
@@ -74,6 +77,15 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
   const automatic = application.declaration.schemaVersion === 2;
   const base = connectedSbaPolicy(vault.env, application.manifest.runtime);
   const configuration = structuredClone(old.configuration);
+  const instance = {id: record.service.id, previousTaskId: record.service.parentTaskId};
+  if(record.domainMigration){
+    const domains=record.domainMigration.selections;
+    const values=await resolveDeploymentDomains(vault,owner,{values:{},instance,domainMigration:true,domains},application.declaration,record.service.accounts);
+    for(const [path,value] of Object.entries(values)){
+      const target=application.declaration.targets.find(t=>t.kind==='domain'&&t.path.join('.')===path);
+      requireSba(target);setDeploymentValue(configuration,target.path,value);
+    }
+  }
   const policy = { ...base, github: { ...base.github, applicationRepository: repository },
     sourceSha: record.service.application.sourceSha, environment: record.service.environment,
     configuration, secretNames: application.manifest.secrets };
@@ -90,6 +102,12 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
   const basePlan = { application, policy, connections, resources, configuration,
     ...(automatic ? { accounts: structuredClone(record.service.accounts), credentials: structuredClone(record.credentials) } : {}),
     ...(applicationSecrets ? { applicationSecrets } : {}), operation };
+  if(record.domainMigration){
+    operation.domainSelections=record.domainMigration.selections;
+    operation.domainMigration=migrationEdges(old,basePlan,Object.keys(operation.domainSelections));
+    requireSba(canonicalSba(operation.domainMigration)===canonicalSba(record.domainMigration.edges));
+    await accountStub(vault.env,record.accountId).checkDomainAvailability(owner,instance,operation.domainMigration.map(e=>e.to));
+  }
   const digest = await sbaDigest({ application, policy, connections: basePlan.connections, resources,
     ...(automatic ? { accounts: basePlan.accounts, credentials: basePlan.credentials } : {}),
     ...(basePlan.applicationSecrets ? { applicationSecrets: basePlan.applicationSecrets } : {}), operation });
@@ -140,6 +158,7 @@ export async function preparationRecoveryRequest(env, vault, session, action, in
   }
   requireSba(input.digest === record.digest && Number.isSafeInteger(input.expiresAt) && input.expiresAt > Date.now() && input.expiresAt <= Date.now() + 120000 &&
     sameProof(input.confirmation, await signSession(session, 'preparation-confirm', [input.taskId, input.digest, input.expiresAt])));
+  if(record.domainMigration)await accountStub(env,record.accountId).assertUnclaimedAndLaneFree(input.taskId);
   const recoveryId = crypto.randomUUID();
   const reserved = await vault.beginPreparationRecovery(session.actor, input.taskId, input.digest, recoveryId);
   return executeReserved(env, session.actor, input.taskId, plan, reserved, recoveryId);

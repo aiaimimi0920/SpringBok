@@ -8,7 +8,7 @@ const brand = {path:['server','entry'],label:'用户入口',type:'text',required
 const account='a'.repeat(32), apiHost='https://auth.example.com', brandHost='https://account.example.com', oldHost='https://old.example.com';
 const bare = ({executionEnabled,...body})=>body;
 
-export async function domainMigrationCase(x) {
+export async function domainMigrationCase(x, recover=false) {
   const {f,state,complete,machine,input,auth}=configurePreviewFixture(x);
   const csrf=(await x.session()).csrf, post=(route,body)=>x.post(route,body,csrf);
   const oldProvider=state.provider, zone={id:'d'.repeat(32),name:'example.com',account:{id:account},status:'active'};
@@ -63,7 +63,19 @@ export async function domainMigrationCase(x) {
   occupied=true;assert.equal((await post('submit',bare(ticket))).json().error,'domain-dns-not-empty');occupied=false;
   const changed=structuredClone(bare(ticket));changed.plan.operation.domainMigration[0].to='https://other.example.com';
   assert.equal((await post('submit',changed)).status,409);assert.equal(state.dispatches,1);
-  assert.equal((await post('submit',bare(ticket))).status,200);assert.equal(state.dispatches,2);assert.equal(state.created.length,1);
+  if(recover){
+    const blocker='dc-'+'2'.repeat(32);
+    await lock.claim(auth.ownerId,blocker,account,'other/repo/busy',[],'d'.repeat(64));
+    assert.equal((await post('submit',bare(ticket))).json().error,'account-lane-busy');
+    assert.equal((await x.service('resume-plan',{taskId:ticket.taskId})).json().error,'account-lane-busy');
+    await lock.release(blocker); await f.restart();
+    const resume=await x.service('resume-plan',{taskId:ticket.taskId});assert.equal(resume.status,200,resume.text);
+    const {instance,...confirmation}=resume.json();assert.equal(instance.id,first.taskId);assert.equal(confirmation.digest,ticket.plan.digest);
+    occupied=true;assert.equal((await x.service('resume-submit',confirmation)).json().error,'domain-dns-not-empty');occupied=false;
+    assert.equal(state.dispatches,1);assert.equal((await x.service('resume-submit',confirmation)).status,200);
+    assert.equal((await x.service('resume-submit',confirmation)).status,409);
+  }else assert.equal((await post('submit',bare(ticket))).status,200);
+  assert.equal(state.dispatches,2);assert.equal(state.created.length,1);
   assert.equal(state.request.action,'update');assert.deepEqual(state.request.configuration,expected);assert.equal(state.request.context,undefined);
   const permit=await (await machine()).json();await f.restart();complete(permit);
   assert.equal((await current()).job.status,'succeeded');assert.equal((await post('submit',bare(ticket))).status,200);assert.equal(state.dispatches,2);

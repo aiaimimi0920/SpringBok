@@ -40,6 +40,9 @@ async function apiFixture(t, { permanent = false } = {}) {
 test('explicit registered domain migration preserves the instance, data, retained claims, isolated previews and subsequent updates', async t => {
   await domainMigrationCase(await apiFixture(t));
 });
+test('reserved domain migration resumes only the approved task and revalidates the original Zone choices', async t => {
+  await domainMigrationCase(await apiFixture(t),true);
+});
 
 test('deployment API session and readonly indexes use the configured owner without Access or secret disclosure', async t => {
   const { f, state, grant, call, session, auth } = await apiFixture(t), before = state.requests.length;

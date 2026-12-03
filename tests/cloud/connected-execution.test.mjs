@@ -66,6 +66,22 @@ test('executor release invalidates an unsubmitted old draft without dispatch',as
     assert.equal((await submit(old)).status,409);assert.equal(state.dispatches,0);
   }finally{await f.close();}
 });
+test('parallel slots persist, reject overlapping scopes, identities and owners, and release only the matching task',async()=>{
+  const {f}=await connectedFixture();try{
+    const account='a'.repeat(32),owner='1'.repeat(64),digest='c'.repeat(64);
+    const locks=async()=>{const ns=await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');return ns.get(ns.idFromName('deployment-account/v1/'+account));};
+    let stub=await locks();const ids=Array.from({length:5},()=>nextTask());
+    const claim=(i,who=owner,scope='repo/env'+i,ref='res'+i)=>stub.claim(who,ids[i],account,scope,[],digest,[ref],null,true);
+    await Promise.all([claim(0),claim(1)]);
+    await assert.rejects(claim(2,owner,'repo/env1'));await assert.rejects(claim(2,owner,'repo/env2','res0'));
+    await assert.rejects(claim(2,'2'.repeat(64)));await claim(2);await claim(3);
+    await assert.rejects(claim(4));await f.restart();stub=await locks();
+    await stub.release(nextTask());await assert.rejects(claim(4));await stub.release(ids[0]);await claim(4);
+    await stub.release(ids[0]);await claim(1);
+    await assert.rejects(stub.bindCreated(owner,ids[0],digest,['identity:late'],ids[0]));
+    await stub.bindCreated(owner,ids[1],digest,['identity:new'],ids[1]);
+  }finally{await f.close();}
+});
 test('account lane serializes owners and retains claimed resources and environments after successful release',async()=>{
   const {f}=await connectedFixture();try{
     const ns=await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS'),stub=ns.get(ns.idFromName('deployment-account/v1/'+'a'.repeat(32))),one=nextTask(),two=nextTask();

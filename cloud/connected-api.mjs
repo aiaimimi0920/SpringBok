@@ -9,6 +9,7 @@ import { signSession, sameProof } from './access.mjs';
 import { deploymentTargets } from './deployment-contract.mjs';
 import { continuesInstance, createsResources } from './service-preview.mjs';
 import { deploymentIdentities, legacyIdentities } from './deployment-ownership.mjs';
+import { parallelScope } from './deployment-lanes.mjs';
 import { sbaDiagnosticHeaders } from '../src/sba/diagnostics.mjs';
 import { missingDeadlineReceipt } from './late-receipt.mjs';
 import { needsDispatchDiscovery } from './sba-store.mjs';
@@ -50,7 +51,7 @@ export async function executeReserved(env,owner,taskId,plan,reservation,recovery
       ...(plan.operation.action==='update'&&plan.operation.domainMigration?{domainMigration:plan.operation.domainMigration}:{})}:null;
     const observed=deploymentIdentities(plan,id);
     if(plan.operation?.action==='repair')await accountStub(env,id).claimRepair(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
-    else await accountStub(env,id).claim(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation);
+    else await accountStub(env,id).claim(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,accountIds.length===1&&parallelScope(plan)!==null);
   }
   if(createsResources(plan))plan=await vault.provisionDeployment(owner,taskId,plan,recoveryId);
   // Bind generated IDs as well as names before the runner can receive credentials.

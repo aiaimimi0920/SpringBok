@@ -69,6 +69,30 @@ async function domainFixture(){
   input.domains={'server.url':{resource:{id:resource.id,revision:resource.revision},subdomain:'accounts'}};
   return fixture;
 }
+test('independent Workers environments both dispatch before either completes; repeated submissions do not dispatch again',async()=>{
+  const {f,state,api,input,preview,submit}=await automaticFixture();
+  try{
+    const provider=state.provider;
+    state.provider=async(request,context)=>{
+      if(request.method==='POST'&&request.url.endsWith('/d1/database')){
+        const {name}=await request.clone().json();
+        if(name==='second-db')return Response.json({success:true,result:{uuid:'77654321-1234-1234-1234-123456789abc',name}});
+      }
+      return provider(request,context);
+    };
+    const first=await preview();input.environment='second';const second=await preview();
+    const results=await Promise.all([submit(first),submit(second)]);
+    for(const result of results)assert.equal(result.status,200,result.text);
+    assert.equal(state.dispatches,2);
+    await f.restart();
+    for(const plan of [first,second]){
+      const current=await api('state',{taskId:plan.taskId});
+      assert.equal(current.json().job.status,'dispatched');
+      assert.equal((await submit(plan)).status,200);
+    }
+    assert.equal(state.dispatches,2);
+  }finally{await f.close();}
+});
 test('administrator profiles isolate encrypted defaults and overrides from public plans and preserve the single permit',async()=>{
   const {f,state,input,session,preview,submit,machine,api,auth}=await automaticFixture();
   const defaultValue='Synthetic-default-Only!42',overrideValue='Synthetic-override-Only!43';

@@ -53,6 +53,7 @@ owner、CSRF 和两分钟确认绑定原 task/run/digest；其他用户或过期
 | 表单声明被拒绝 | 是否混淆两个 schemaVersion、路径重叠、缺 template，或把秘密放入 defaults |
 | 版本无法更新 | 是否应用版本未递增、使用相同 SHA，或 previous 不匹配 |
 | Actions 成功但服务未知 | 检查业务 receipt 身份、status、checks，不只看 workflow conclusion |
+| 资源登记或自动准备达到容量上限 | 每个 owner 最多 128 个资源名额。未就绪任务按计划中的全部资源预留，部分创建或 `unknown` 不释放名额；先核对原任务，不要换任务 ID 重试。 |
 | HTTP 200 但后台不可用 | 可能只是 Access/认证页面；核实真正后台资源及登录后业务 |
 | 任务 unknown | 保留证据并核对副作用；不能重新点击部署或手动清锁掩盖状态 |
 

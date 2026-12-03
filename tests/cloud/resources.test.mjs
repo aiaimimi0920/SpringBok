@@ -36,6 +36,49 @@ test('resource capacity is bounded and existing registrations remain idempotent'
     await post(first,409);
   }finally{await f.close();}
 });
+test('resource capacity counts outstanding intent keys, not completed history or partial provider results', async () => {
+  const { f, state, owner, stub, session, discover, post } = await setup();
+  try {
+    await post(registration(await post(discover))); // No deployment ledger yet.
+    await stub.fillResourceCapacity(121);
+    const entries = [{}, { preparation: null }, { preparation: { phase: 'ready' } },
+      ...['reserved', 'creating', 'resuming', 'unknown', 'future-phase'].map(phase => ({
+        preparation: { phase, intent: { resources: { db: {}, ...(phase === 'unknown' ? { kv: {} } : {}) } }, resources: { db: { status: 'created' } } },
+      }))].map(record => { const taskId = randomUUID(); return [taskId, JSON.stringify({ taskId, ...record })]; });
+    await stub.putCapacityRecords(owner, entries);
+    assert.equal(await stub.resourceCapacity(), 127);
+    state.resources = { success: true, result: ['one', 'two'].map(name => ({ uuid: randomUUID(), name })) };
+    const listing = await post(discover), requests = listing.items.map(item => ({ ...registration(listing), resourceId: item.id }));
+    const outcomes = await Promise.all(requests.map(body => f.call(path, { ...session, body })));
+    assert.deepEqual(outcomes.map(result => result.status).sort(), [200, 409], 'only one registration gets the last slot');
+    await post(requests[outcomes.findIndex(result => result.status === 200)]);
+    assert.equal(await stub.resourceCapacity(), 128);
+    assert.ok(state.requests.every(request => request.method === 'GET'));
+  } finally { await f.close(); }
+});
+test('damaged capacity records and partial deployment tables cannot grant a free slot', async () => {
+  for (const missing of ['deployment-records', 'deployment-meta', 'deployment-marker']) {
+    const { f, owner, stub, discover, post } = await setup();
+    try {
+      const body = registration(await post(discover)), taskId = randomUUID();
+      if (missing === 'deployment-records') {
+        for (const bad of ['{', '{preparation:null}', 'null', '{"preparation":{"phase":"unknown"}}',
+          '{"preparation":{"phase":"reserved","intent":{"resources":[]}}}',
+          '{"preparation":null,"preparation":{"phase":"unknown"}}',
+          '{"preparation":{"phase":"ready","phase":"unknown"}}',
+          '{"preparation":{"intent":{"resources":{}},"intent":{}}}',
+          '{"preparation":{"intent":{"resources":{},"resources":null}}}',
+          '{"preparation":{"intent":{"resources":{"db":{},"db":{}}}}}']) {
+          await stub.putCapacityRecords(owner, [[taskId, bad]]);
+          await post(body, 409);
+        }
+      }
+      await stub.putCapacityRecords(owner, [[taskId, JSON.stringify({ taskId })]]);
+      await stub.breakStorage(missing);
+      await post(body, 409);
+    } finally { await f.close(); }
+  }
+});
 test('resources register only observed IDs, deduplicate and persist without cloud mutations',async()=>{
   const {f,state,session,discover,post}=await setup();try{
     const listing=await post(discover), body=registration(listing);

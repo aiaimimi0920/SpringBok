@@ -4,6 +4,7 @@ import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './c
 import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs';
 import { verifyConnection } from './connections-provider.mjs';
 import { resourceInput, discoverResources } from './resources.mjs';
+import { resourceCapacity } from './resource-capacity.mjs';
 import { deploymentInput, deploymentDeclaration, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
@@ -190,12 +191,7 @@ export class ConnectionVault extends DurableObject {
     if(!tables.length){sql.exec('CREATE TABLE connection_deployment_meta (version INTEGER PRIMARY KEY CHECK(version=1))');sql.exec('INSERT INTO connection_deployment_meta VALUES(1)');sql.exec('CREATE TABLE connection_deployments (task TEXT PRIMARY KEY,record TEXT NOT NULL)');}
     else requireSba(tables.length===2&&sql.exec('SELECT version FROM connection_deployment_meta').toArray().length===1);
   }
-  resourceCapacity(){
-    const sql=this.ctx.storage.sql;
-    const records=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='connection_deployments'").toArray().length?sql.exec('SELECT record FROM connection_deployments').toArray():[];
-    const reserved=records.reduce((count,row)=>{const preparation=JSON.parse(row.record).preparation;return count+(preparation&&preparation.phase!=='ready'?Object.keys(preparation.intent.resources).length:0);},0);
-    return sql.exec('SELECT COUNT(*) AS n FROM resources').one().n+reserved;
-  }
+  resourceCapacity() { return resourceCapacity(this.ctx.storage.sql); }
   reserveDeployment(owner,taskId,plan){
     connectedTaskId(taskId);return this.ctx.storage.transactionSync(()=>{
       this.deploymentGuard(owner);const sql=this.ctx.storage.sql,prior=sql.exec('SELECT record FROM connection_deployments WHERE task=?',taskId).toArray()[0];

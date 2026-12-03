@@ -57,6 +57,13 @@ export class ConnectionVault extends Vault {
     const sql=this.ctx.storage.sql,row=JSON.parse(sql.exec('SELECT metadata FROM resources LIMIT 1').one().metadata);
     while(sql.exec('SELECT COUNT(*) AS n FROM resources').one().n<count){const id=crypto.randomUUID(),copy={...row,id,remoteId:id};sql.exec('INSERT INTO resources VALUES(?,?,?,?,?)',id,row.connectionId,row.kind,id,JSON.stringify(copy));}
   }
+  putCapacityRecords(owner, entries) {
+    this.ctx.storage.transactionSync(() => {
+      this.deploymentGuard(owner);
+      for (const [task, record] of entries) this.ctx.storage.sql.exec(
+        'INSERT INTO connection_deployments VALUES(?,?) ON CONFLICT(task) DO UPDATE SET record=excluded.record', task, record);
+    });
+  }
   inspectBudgetTables() { return this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('usage_budget_meta','usage_budgets') ORDER BY name").toArray(); }
   expireListing() { this.ctx.storage.sql.exec("UPDATE resource_lists SET listing=json_set(listing,'$.checkedAt',0)"); }
   expireAdminOverrides() { this.ctx.storage.sql.exec("UPDATE admin_profiles SET metadata=json_set(metadata,'$.expiresAt',1) WHERE json_extract(metadata,'$.kind')='override'"); }
@@ -66,6 +73,9 @@ export class ConnectionVault extends Vault {
     if (kind === 'owner') this.ctx.storage.sql.exec('DELETE FROM connection_owner');
     else if (kind === 'table') this.ctx.storage.sql.exec('DROP TABLE connections');
     else if (kind === 'resources') this.ctx.storage.sql.exec('DROP TABLE resources');
+    else if (kind === 'deployment-records') this.ctx.storage.sql.exec('DROP TABLE connection_deployments');
+    else if (kind === 'deployment-meta') this.ctx.storage.sql.exec('DROP TABLE connection_deployment_meta');
+    else if (kind === 'deployment-marker') this.ctx.storage.sql.exec('DELETE FROM connection_deployment_meta');
     else if (kind === 'budgets') this.ctx.storage.sql.exec('DROP TABLE usage_budgets');
     else if (kind === 'budget-version') {
       this.ctx.storage.sql.exec('DROP TABLE usage_budget_meta');

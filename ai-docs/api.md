@@ -73,7 +73,7 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 | --- | --- |
 | GET /api/v1/connections | 当前 owner 的公开连接快照，无凭据 |
 | GET /api/v1/resources | 当前 owner 的资源登记快照 |
-| GET /api/v1/deployments | 任务索引 |
+| GET /api/v1/deployments | 返回 `tasks` 与 `executionEnabled`。`tasks` 按登记顺序从新到旧，每项只有 `taskId` 和 `createdAt`（Unix 毫秒）；查看任务详情用 `state` |
 | GET /api/v1/deployments/services | 服务索引 |
 | POST /api/v1/deployments/catalog | `{github, cursor}`；github 为 `{id, revision}`，首次 cursor 为 `""` |
 | POST /api/v1/deployments/versions | `{github, repository, cursor}` |

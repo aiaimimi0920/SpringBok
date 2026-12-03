@@ -11,7 +11,7 @@ const sameRepository = (left, right) => typeof left === 'string' && left.toLower
 // A deployment delegation is a separate, narrower mode; it grants no legacy or catalogue access.
 export async function automationAnchor(env, session) {
   const scope = session.automation.deployment, owner = session.actor, vault = vaultFor(env, owner);
-  const entry = (await vault.deploymentIndex(owner)).find(row => row.taskId === scope.previousTaskId);
+  const entry = await vault.deploymentRecord(owner, scope.previousTaskId);
   requireSba(entry && serviceId(entry) === scope.instanceId);
   const parent = connectedStub(env, scope.previousTaskId), { plan } = await parent.bootstrap(owner), job = await parent.inspect(owner);
   requireSba(!plan.previewOf && !plan.verificationOf && (plan.operation?.instanceId ?? scope.previousTaskId) === scope.instanceId &&
@@ -88,7 +88,7 @@ export async function automationDeploymentRequest(env, session, route, input) {
     exactSba(input, ['taskId', 'draft', 'plan', 'expiresAt', 'confirmation']);
     const { draft, vault } = await updateDraft(env, session);
     requireSba(canonicalSba(input.draft) === canonicalSba(draft)); updatePlan(input.plan, scope);
-    if ((await vault.deploymentIndex(session.actor)).some(row => row.taskId === input.taskId)) await automationTask(env, session, input.taskId);
+    if (await vault.deploymentRecord(session.actor, input.taskId)) await automationTask(env, session, input.taskId);
     return submitConnected(env, session, input);
   }
   if (route === 'verify') {

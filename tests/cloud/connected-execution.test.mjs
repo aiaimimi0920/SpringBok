@@ -4,6 +4,36 @@ import { connectedFixture } from './connected-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 const nextTask=()=>`dc-${randomUUID().replaceAll('-','')}`;
+test('task summaries and exact reservation reads do not load the full deployment index', async t => {
+  const { f, auth, session, preview, submit, api, state } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
+  t.after(() => f.close());
+  const owner = auth.ownerId, ns = await f.mf.getDurableObjectNamespace('CONNECTIONS');
+  const vault = ns.get(ns.idFromName('connections/v1/' + owner));
+  const list = () => f.call('/api/admin/deployments', session);
+  assert.deepEqual((await list()).json(), { tasks: [], executionEnabled: true });
+
+  const first = await preview(), secondId = nextTask(), missing = nextTask();
+  const one = await vault.reserveDeployment(owner, first.taskId, first.plan);
+  const two = await vault.reserveDeployment(owner, secondId, first.plan);
+  const tasks = [two, one].map(({ taskId, createdAt }) => ({ taskId, createdAt }));
+  assert.deepEqual((await list()).json(), { tasks, executionEnabled: true });
+  const found = await vault.deploymentRecord(owner, first.taskId);
+  assert.equal(found.taskId, first.taskId);
+  assert.equal(found.digest, first.plan.digest);
+  assert.equal(await vault.deploymentRecord(owner, missing), null);
+  await assert.rejects(vault.deploymentRecord('f'.repeat(64), first.taskId));
+  await assert.rejects(vault.deploymentSummaries('f'.repeat(64)));
+  assert.equal((await api('state', { taskId: missing })).status, 409);
+  assert.equal((await submit(first)).json().status, 'preparation-unconfirmed');
+  assert.equal(state.dispatches, 0, 'reading an existing reservation must not dispatch it');
+
+  await vault.mismatchTaskIdentity(secondId, first.taskId);
+  await assert.rejects(vault.deploymentRecord(owner, secondId), 'a mismatched stored ID is not a missing task');
+  const damaged = await list();
+  assert.equal(damaged.status, 409);
+  assert.equal(damaged.json().error, 'deployment-index-unavailable');
+  assert.equal((await vault.deploymentRecord(owner, first.taskId)).digest, first.plan.digest);
+});
 test('new executor can submit, obtain its own permit and settle an exact receipt',async()=>{
   const {f,preview,submit,machine,receipt,api}=await connectedFixture();try{
     const next='9'.repeat(40);f.bindings.SBA_CONNECTED_EXECUTOR_SHA=next;await f.restart();
@@ -157,7 +187,7 @@ test('machine bootstrap, OIDC, digest, browser context and exact GitHub run all 
 });
 
 test('direct OIDC receipt callback and DO alarm settle tasks and release account lane without browser reconcile',async()=>{
-  const {f,state,preview,submit,machine,api}=await connectedFixture();try{
+  const {f,state,preview,submit,machine,api}=await connectedFixture({TEST_DENY_FULL_TASK_INDEX:'yes'});try{
     const first=await preview();await submit(first);
     const permit=await (await machine()).json();
     assert.equal(permit.receiptEndpoint,'https://runner.example.invalid/sba/v2/receipt');
@@ -172,7 +202,7 @@ test('direct OIDC receipt callback and DO alarm settle tasks and release account
     await lockStub.claim('2'.repeat(64),next,'a'.repeat(32),'other/repo/second',['d1:two'],'c'.repeat(64));
     await lockStub.release(next);
   }finally{await f.close();}
-  const b=await connectedFixture();try{
+  const b=await connectedFixture({TEST_DENY_FULL_TASK_INDEX:'yes'});try{
     const plan=await b.preview();await b.submit(plan);
     const permit=await (await b.machine()).json();
     b.receipt(permit);

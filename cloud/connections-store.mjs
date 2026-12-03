@@ -218,6 +218,29 @@ export class ConnectionVault extends DurableObject {
     });
   }
   deploymentIndex(owner){return this.ctx.storage.transactionSync(()=>{this.deploymentGuard(owner);return this.ctx.storage.sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r=>JSON.parse(r.record));});}
+  deploymentRecord(owner, taskId) {
+    connectedTaskId(taskId);
+    return this.ctx.storage.transactionSync(() => {
+      this.deploymentGuard(owner);
+      const [row] = this.ctx.storage.sql.exec('SELECT record FROM connection_deployments WHERE task=?', taskId);
+      if (!row) return null;
+      const record = JSON.parse(row.record);
+      requireSba(record?.taskId === taskId);
+      return record;
+    });
+  }
+  deploymentSummaries(owner) {
+    return this.ctx.storage.transactionSync(() => {
+      this.deploymentGuard(owner);
+      const rows = this.ctx.storage.sql.exec(
+        "SELECT task, json_extract(record,'$.taskId','$.createdAt') AS summary FROM connection_deployments ORDER BY rowid DESC");
+      return Array.from(rows, ({ task, summary }) => {
+        const [taskId, createdAt] = JSON.parse(summary);
+        requireSba(connectedTaskId(task) === taskId && Number.isSafeInteger(createdAt) && createdAt > 0);
+        return { taskId, createdAt };
+      });
+    });
+  }
   markPreviewDeleted(owner,instanceId){
     connectedTaskId(instanceId);
     return this.ctx.storage.transactionSync(()=>{

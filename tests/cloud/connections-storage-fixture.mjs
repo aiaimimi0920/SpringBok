@@ -26,6 +26,13 @@ export class ConnectedDeployment extends ConnectedStore {
   }
 }
 export class ConnectionVault extends Vault {
+  deploymentIndex(owner) {
+    if (this.env.TEST_DENY_FULL_TASK_INDEX === 'yes') throw new Error('unexpected full deployment index');
+    return super.deploymentIndex(owner);
+  }
+  mismatchTaskIdentity(task, other) {
+    this.ctx.storage.sql.exec("UPDATE connection_deployments SET record=json_set(record,'$.taskId',?) WHERE task=?", other, task);
+  }
   patchResource(id, patch) {
     const sql = this.ctx.storage.sql, row = JSON.parse(sql.exec('SELECT metadata FROM resources WHERE id=?', id).one().metadata);
     sql.exec('UPDATE resources SET metadata=? WHERE id=?', JSON.stringify({ ...row, ...patch }), id);

@@ -159,7 +159,7 @@ export class ConnectedDeployment extends SbaDeployment {
     const after=await this.inspect(record.owner);
     if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(after?.status)&&!this.laneReleased()){
       const vault=this.env.CONNECTIONS.get(this.env.CONNECTIONS.idFromName(`connections/v1/${record.owner}`));
-      const index=(await vault.deploymentIndex(record.owner)).find(r=>r.taskId===record.taskId);
+      const index=await vault.deploymentRecord(record.owner,record.taskId);
       if(index){
         for(const id of index.accountIds??[index.accountId])await accountStub(this.env,id).release(record.taskId);
         if((record.plan.operation?.action==='destroy-preview'||repairedCleanup(after.request??{}))&&after.status==='succeeded'&&record.plan.operation?.instanceId){

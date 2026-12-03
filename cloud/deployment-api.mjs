@@ -19,7 +19,7 @@ export async function adminDeploymentRequest(request,env,session,readBody){
   const url=new URL(request.url);
   const vault=env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${session.actor}`));
   if(request.method==='GET'&&url.pathname==='/api/admin/deployments'){
-    try{return reply({tasks:(await vault.deploymentIndex(session.actor)).map(({taskId,createdAt})=>({taskId,createdAt})),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'deployment-index-unavailable'},409);}
+    try{return reply({tasks:await vault.deploymentSummaries(session.actor),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'deployment-index-unavailable'},409);}
   }
   if(request.method==='GET'&&url.pathname==='/api/admin/deployments/services'){
     try{return reply({services:await serviceIndex(vault,session.actor),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'service-index-unavailable'},409);}

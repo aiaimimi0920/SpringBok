@@ -20,13 +20,13 @@ const verifyOidc=createSbaOidcVerifier();
 export async function submitConnected(env,session,input){
   requireSba(connectedEnabled(env));exactSba(input,['taskId','draft','plan','expiresAt','confirmation']);connectedTaskId(input.taskId);
   requireSba(Number.isSafeInteger(input.expiresAt)&&input.expiresAt>Date.now()&&input.expiresAt<=Date.now()+120000&&sameProof(input.confirmation,await signSession(session,'deployment-confirm',[input.taskId,input.draft,input.plan.digest,input.expiresAt])));
-  const vault=vaultFor(env,session.actor),existing=(await vault.deploymentIndex(session.actor)).find(row=>row.taskId===input.taskId);
+  const vault=vaultFor(env,session.actor),existing=await vault.deploymentRecord(session.actor,input.taskId);
   if(existing){requireSba(existing.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
   let plan;
   try{plan=await vault.deploymentDraft(session.actor,input.draft);}catch(error){
     // A concurrent identical submit can reserve this task while source/parent
     // validation is awaiting I/O. It may only read the already accepted task.
-    const race=(await vault.deploymentIndex(session.actor)).find(row=>row.taskId===input.taskId);
+    const race=await vault.deploymentRecord(session.actor,input.taskId);
     if(race){requireSba(race.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
     throw error;
   }
@@ -66,7 +66,7 @@ export async function connectedStateBundle(env,owner,taskId,reconcile=false,fall
   connectedTaskId(taskId);const stub=connectedStub(env,taskId);
   let bundle=await stub.fullState(owner);
   if(bundle.uninitialized){
-    const entry=fallbackEntry!==undefined?fallbackEntry:(await vaultFor(env,owner).deploymentIndex(owner)).find(r=>r.taskId===taskId);requireSba(entry);
+    const entry=fallbackEntry!==undefined?fallbackEntry:await vaultFor(env,owner).deploymentRecord(owner,taskId);requireSba(entry);
     return {bundle:null,publicState:{taskId,job:null,status:'preparation-unconfirmed',errorCode:entry.preparation?.errorCode??'DEPLOYMENT_PREPARATION_UNCONFIRMED',preparation:entry.preparation?{phase:entry.preparation.phase,resources:entry.preparation.resources}:null,message:'任务准备未确认，可能存在目标占用或持久状态故障。不要通过新建任务重试。',runUrl:null}};
   }
   const policy=bundle.record.plan.policy;
@@ -88,7 +88,7 @@ export async function connectedStateBundle(env,owner,taskId,reconcile=false,fall
   }
   const {record,job,snapshot,attempts,laneReleased}=bundle;
   if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(snapshot.job?.status)&&!laneReleased){
-    const vault=vaultFor(env,owner),index=fallbackEntry!==undefined?fallbackEntry:(await vault.deploymentIndex(owner)).find(r=>r.taskId===taskId);requireSba(index);
+    const vault=vaultFor(env,owner),index=fallbackEntry!==undefined?fallbackEntry:await vault.deploymentRecord(owner,taskId);requireSba(index);
     for(const id of index.accountIds??[index.accountId])await accountStub(env,id).release(taskId);
     if((record.plan.operation?.action==='destroy-preview'||repairedCleanup(job?.request??{}))&&job?.status==='succeeded'&&record.plan.operation?.instanceId){
       await vault.markPreviewDeleted(owner,record.plan.operation.instanceId);
@@ -121,7 +121,7 @@ export async function connectedMachineRouter(request,env,readBody){
       requireSba(input.envelope?.runId===identity.runId);
       const summary=await stub.settle(record.owner,input.envelope);
       if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(summary.job?.status)){
-        const vault=vaultFor(env,record.owner),index=(await vault.deploymentIndex(record.owner)).find(r=>r.taskId===input.taskId);
+        const vault=vaultFor(env,record.owner),index=await vault.deploymentRecord(record.owner,input.taskId);
         if(index){
           for(const id of index.accountIds??[index.accountId])await accountStub(env,id).release(input.taskId);
           if((record.plan.operation?.action==='destroy-preview'||repairedCleanup(summary.job?.request??{}))&&summary.job?.status==='succeeded'&&record.plan.operation?.instanceId){

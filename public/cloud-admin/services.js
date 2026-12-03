@@ -1,10 +1,9 @@
-import { boundResources, confirmedVersion, newerVersion, resourceCountText, resourceMetrics, statusText, statusTone, valueAt } from './service-model.mjs';
+import { newerVersion, valueAt } from './service-model.mjs';
 import { resourceLabels } from './resource-model.mjs';
-import { importFields, importWorkerOptions, importDraft, importReview, importedDetails } from './service-import.js';
-import { resumePreparation, restartLabel } from './preparation-recovery.js';
+import { importFields, importWorkerOptions, importDraft, importReview } from './service-import.js';
+import { createServiceList } from './service-list.js';
 import { applicationSecretFields } from './service-secrets.js';
 import { applicationSourceFields } from './service-source.js';
-import { retireService } from './service-retirement.js';
 
 const $ = id => document.getElementById(id);
 const element = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
@@ -13,19 +12,17 @@ let session = null, connections = [], generation = 0, dialogGeneration = 0, vers
 let catalog = new Map(), scanning = false, scannedAt = 0, scanErrors = new Map();
 let catalogOrder = new Map();
 let scanProgress = null;
-let instances = new Map(), states = new Map(), usage = new Map(), historyRecords = new Map();
 let registeredResources = [], adminProfiles = [], adminOverride = null;
 let applicationSecretProfiles = [], prepareApplicationSecrets = null;
 let selected = null, application = null, updateTarget = null, preview = null, busy = false, selectionBusy = false, submitting = false;
 let importing = false;
 let deletionReview = null, deletionGeneration = 0, deletionSubmitting = false, deletionFocus = null;
 let rehearsing = false, repairing = false, deletingPreview = false, testEnvironment = null;
-let returnFocus = null, pollTimer = null, listBusy = false, pendingFullRefresh = false, selectedResources = new Map();
+let returnFocus = null, selectedResources = new Map();
 let previewExpiryTimer = null;
 const expiredPreview = () => !!preview && !importing && preview.expiresAt <= Date.now();
 const expiryMessage = '计划已过期，请重新预览';
-const expanded = new Set(), statistics = new Set(), usagePending = new Set(), activeControllers = new Set();
-const deletionChecks = new Set();
+const activeControllers = new Set();
 const notice = (text, tone = 'info') => { $('service-notice').textContent = text; $('service-notice').dataset.tone = tone; };
 const dialogNotice = (text, tone = 'info') => { $('service-dialog-notice').textContent = text; $('service-dialog-notice').dataset.tone = tone; };
 function loading(delta) { loadingCount = Math.max(0, loadingCount + delta); $('service-loading').textContent = loadingCount ? '正在读取账户与云资源' : ''; }
@@ -37,6 +34,11 @@ const repairOptions = data => data?.manifest?.repairs?.filter(row => row.fromErr
   (!(updateTarget?.job?.request?.context?.cleanupProgress ||
     (updateTarget?.instance?.action === 'destroy-preview' || updateTarget?.job?.request?.context?.cleanup) && updateTarget?.job?.result?.lifecycle) || row.resumeCleanup === true)) ?? [];
 const sourceFields = applicationSourceFields($('service-source'), loadSource);
+const serviceList = createServiceList({
+  $, element, api, pool, request, notice, openDialog, openDeletePreview, openDeleteService,
+  get generation() { return generation; }, get session() { return session; }, get connections() { return connections; },
+});
+const refreshInstances = serviceList.refresh;
 
 function controls() {
   clearTimeout(previewExpiryTimer); previewExpiryTimer = null;
@@ -69,11 +71,11 @@ function restoreFocus() {
 function invalidate() {
   deletionGeneration++; deletionReview = null; $('service-delete-dialog').close();
   for (const node of document.querySelectorAll('dialog[data-dynamic-dialog]')) node.close();
-  deletionChecks.clear(); pendingFullRefresh = false;
+  serviceList.reset();
   for (const controller of activeControllers) controller.abort();
   activeControllers.clear();
-  generation++; dialogGeneration++; session = null; clearTimeout(pollTimer); loadingCount = 0; loading(0);
-  catalog.clear(); catalogOrder.clear(); instances.clear(); states.clear(); usage.clear(); historyRecords.clear(); usagePending.clear();
+  generation++; dialogGeneration++; session = null; loadingCount = 0; loading(0);
+  catalog.clear(); catalogOrder.clear();
   registeredResources = []; adminProfiles = []; adminOverride = null;
   applicationSecretProfiles = []; prepareApplicationSecrets = null;
   application = null; preview = null; selectedResources = new Map(); busy = false; selectionBusy = false; submitting = false;
@@ -134,210 +136,6 @@ async function pool(items, callback, count = 2) {
   let next = 0;
   await Promise.all(Array.from({ length: count }, async () => { while (next < items.length) await callback(items[next++]); }));
 }
-function focusKey(node, key) { node.dataset.focusKey = key; return node; }
-function fold(key, label, content) {
-  const details = element('details'), summary = focusKey(element('summary', label), key);
-  details.open = statistics.has(key); details.append(summary, content);
-  details.addEventListener('toggle', () => { if (details.isConnected) details.open ? statistics.add(key) : statistics.delete(key); });
-  return details;
-}
-function renderInstances() {
-  const active = document.activeElement?.dataset.focusKey;
-  const mainEl = document.querySelector('main'), scroll = mainEl?.scrollTop ?? 0;
-  const preScroll = new Map([...$('service-list').querySelectorAll('pre[data-scroll-key]')].map(node => [node.dataset.scrollKey, node.scrollTop]));
-  const rows = [];
-  for (const [id, entry] of instances) {
-    const state = states.get(id), instance = state?.instance ?? entry.summary, app = instance?.application;
-    if (state?.status === 'deleted') continue;
-    const status = state?.status ?? state?.job?.status ?? 'loading', confirmed = confirmedVersion(state);
-    const li = element('li'); li.dataset.instanceId = id;
-    const row = element('div', undefined, 'service-row');
-    const title = element('div', undefined, 'service-title'); title.append(element('h2', app?.name ?? '部署任务'), element('p', app?.repository ?? entry.taskId, 'muted'));
-    if (instance?.previewOf) title.append(element('small', '预升级测试 · ' + instance.previewOf.environment));
-    const version = element('div', undefined, 'service-version');
-    version.append(element('span', confirmed ? 'v' + confirmed.version : instance?.action === 'import' ? '版本未知' : app ? '目标 v' + app.version : '—'));
-    if (instance?.action === 'update' && !['succeeded', 'deployed-unverified'].includes(status)) version.append(element('small', ' → v' + app.version));
-    const target = element('div'); target.append(element('span', instance?.environment ?? '—'), element('small', connections.find(row => row.id === instance?.connections?.cloudflare.id)?.accountName ?? instance?.accountId ?? '—'));
-    if (!instance?.previewOf && ['succeeded', 'deployed-unverified', 'imported'].includes(status)) {
-      const liveUrl = (instance?.targets ?? []).find(t => t.kind === 'domain' && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/i.test(t.value))?.value;
-      if (liveUrl) {
-        const link = focusKey(element('a', new URL(liveUrl).host, 'service-url'), id + '/live-url');
-        link.href = liveUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; target.append(link);
-      }
-    }
-    const label = instance?.action === 'destroy-preview' || state?.job?.request?.context?.cleanup ? ({ running: '正在清理', failed: '清理失败', unknown: '清理结果未确认' })[status] : null;
-    const availability = status !== 'unavailable' && state?.verification?.status === 'succeeded' && !state?.deletion;
-    const verifying = status !== 'unavailable' && ['dispatching','dispatched','running'].includes(state?.verification?.status);
-    const badge = element('span', availability ? '可用性已验证' : verifying ? '验证中' : label ?? statusText(status), 'service-status'); badge.dataset.tone = availability ? 'success' : statusTone(status);
-    const resource = element('div', resourceCountText(instance), 'service-bindings');
-    if (instance?.connections) {
-      const bound = boundResources(instance), values = bound.slice(0, 2).map(item => `${item.name} ${resourceMetrics(instance, item, usage)[0].text}`);
-      resource.append(element('small', values.join(' · ') + (bound.length > 2 ? ` · +${bound.length - 2}` : '')));
-    }
-    const actions = element('div', undefined, 'service-actions');
-    const detail = focusKey(element('button', expanded.has(id) ? '收起' : '详情'), id + '/detail'); detail.type = 'button';
-    detail.setAttribute('aria-expanded', String(expanded.has(id))); detail.setAttribute('aria-controls', 'details-' + id);
-    detail.addEventListener('click', () => { expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderInstances(); });
-    actions.append(detail);
-    if (instance?.previewOf) {
-      for (const [urlIndex, url] of (state?.testUrls ?? []).entries()) { const link = focusKey(element('a', '测试地址'), id + '/test-url-' + urlIndex); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; actions.append(link); }
-      const remove = focusKey(element('button', '删除测试环境', 'danger'), id + '/delete-preview'); remove.type = 'button'; remove.disabled = !state?.canDeletePreview || !session;
-      remove.addEventListener('click', () => void openDeletePreview(state, remove)); actions.append(remove);
-      if (state?.canRestart) {
-        const restart = focusKey(element('button', restartLabel(state)), id + '/resume'); restart.type = 'button'; restart.disabled = !session;
-        restart.addEventListener('click', () => { const version = generation; restart.disabled = true; void resumePreparation(state, restart, { request, refresh: refreshInstances, notice, current: () => current(version) && !!session }, true); }); actions.append(restart);
-      }
-    } else {
-      const update = focusKey(element('button', '升级'), id + '/update'); update.type = 'button'; update.disabled = !state?.canUpdate || !session;
-      update.addEventListener('click', () => void openDialog(state, update));
-      const test = focusKey(element('button', '预升级测试'), id + '/preview'); test.type = 'button'; test.disabled = !state?.canPreview || !session;
-      test.addEventListener('click', () => void openDialog(state, test, 'rehearse')); actions.append(update, test);
-      const remove = focusKey(element('button', '删除', 'danger'), id + '/delete'); remove.type = 'button'; remove.disabled = !state?.canDelete || !session;
-      remove.addEventListener('click', () => void openDeleteService(state, remove)); actions.append(remove);
-      if (state?.canRetire) {
-        const retire = focusKey(element('button', '退役登记'), id + '/retire'); retire.type = 'button'; retire.disabled = !session;
-        retire.addEventListener('click', () => { const version = generation; void retireService(state, retire, { request, refresh: refreshInstances, notice, current: () => current(version) && !!session }); }); actions.append(retire);
-      }
-      if (state?.canReconcileDeletion) {
-        const check = focusKey(element('button', '核对删除结果'), id + '/delete-reconcile'); check.type = 'button'; check.disabled = !session || deletionChecks.has(id);
-        check.addEventListener('click', async () => {
-          if (!session || deletionChecks.has(id)) return;
-          const version = generation, hadFocus = document.activeElement === check; let reconciledDeleted = false; deletionChecks.add(id); check.disabled = true;
-          try {
-            const result = await request(api + 'delete-reconcile', { instanceId: id, operationId: state.deletion.operationId });
-            reconciledDeleted = result.status === 'deleted';
-            if (current(version)) notice(reconciledDeleted ? '服务及关联数据已删除' : '删除结果仍未确认', reconciledDeleted ? 'success' : 'warning');
-          } catch (error) { if (current(version)) notice(error.message, 'error'); }
-          finally { if (current(version)) {
-            deletionChecks.delete(id); await refreshInstances();
-            if (current(version) && hadFocus && (reconciledDeleted || states.get(id)?.status === 'deleted') && document.activeElement === document.body) $('service-add').focus({ preventScroll: true });
-          } }
-        }); actions.append(check);
-      }
-      if (state?.canResume || state?.canRestart) {
-        const resume = focusKey(element('button', state.canRestart ? restartLabel(state) : '继续部署'), id + '/resume'); resume.type = 'button'; resume.disabled = !session;
-        resume.addEventListener('click', () => { const version = generation; resume.disabled = true; void resumePreparation(state, resume, { request, refresh: refreshInstances, notice, current: () => current(version) && !!session }, !!state.canRestart); }); actions.append(resume);
-      }
-      if(state?.canVerify){
-        const verify=focusKey(element('button','验证可用性'),id+'/verify');verify.type='button';verify.disabled=!session;
-        verify.addEventListener('click',async()=>{
-          const version=generation;verify.disabled=true;
-          try{await request(api+'verify',{instanceId:id,previousTaskId:state.taskId});if(current(version))await refreshInstances();}
-          catch(error){if(current(version))notice(error.message,'error');}
-        });actions.append(verify);
-      }
-    }
-    if(state?.canRepair){
-      const repair=focusKey(element('button','修复'),id+'/repair');repair.type='button';repair.disabled=!session;
-      repair.addEventListener('click',()=>void openDialog(state,repair,'repair'));actions.append(repair);
-    }
-    row.append(title, version, target, badge, resource, actions); li.append(row);
-    const detailPanel = element('div', undefined, 'service-details'); detailPanel.id = 'details-' + id; detailPanel.hidden = !expanded.has(id);
-    if (instance) {
-      const info = element('dl');
-      for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
-      detailPanel.append(info);
-      if(state?.verification){
-        const verified=state.verification,proof=element('dl');
-        for(const [name,value] of [['部署结果',statusText(status)],['可用性验证',verified.status==='succeeded'?'通过':statusText(verified.status)],['验证任务',verified.taskId],['验证提交时间',new Date(verified.createdAt).toLocaleString()]])proof.append(element('dt',name),element('dd',value));
-        const verifyPre = element('pre',JSON.stringify(verified.job?.result??{status:verified.status,errorCode:verified.errorCode??null},null,2)); verifyPre.dataset.scrollKey = id + '/verify-pre';
-        detailPanel.append(proof,fold(id+'/verification','验证回执',verifyPre));
-        if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/[0-9]+$/.test(verified.runUrl??'')){const link=focusKey(element('a','验证记录'),id+'/verify-run');link.href=verified.runUrl;link.target='_blank';link.rel='noopener noreferrer';detailPanel.append(link);}
-      }
-      if (state?.status === 'imported') detailPanel.append(importedDetails(state));
-      for (const bound of boundResources(instance)) {
-        const metrics = element('dl');
-        for (const metric of resourceMetrics(instance, bound, usage)) metrics.append(element('dt', metric.label + ' · ' + metric.periodLabel), element('dd', metric.text));
-        const shared = [...instances.values()].filter(other => {
-          if (states.get(other.id)?.status === 'deleted') return false;
-          const candidate = states.get(other.id)?.instance ?? other.summary;
-          return boundResources(candidate).some(resource => resource.accountId === bound.accountId && resource.kind === bound.kind && resource.id === bound.id);
-        }).length > 1;
-        detailPanel.append(fold(id + '/resource/' + bound.accountId + '/' + bound.kind + '/' + bound.id, `${resourceLabels[bound.kind]} · ${bound.name} · ${shared ? '共享资源用量' : '资源级用量'}`, metrics));
-      }
-      if (state?.job?.result?.checks?.length) {
-        const checks = element('dl');
-        for (const check of state.job.result.checks) checks.append(element('dt', check.id), element('dd', (check.passed ? '通过' : '未通过') + (check.durationMs !== undefined ? ` · ${check.durationMs} ms` : '')));
-        detailPanel.append(fold(id + '/checks', '应用检查 · ' + state.job.result.checks.length, checks));
-      }
-      const records = element('div');
-      for (const item of state?.history ?? []) {
-        const itemRow = element('div', undefined, 'service-history-row');
-        const button = focusKey(element('button', `${({ update: '升级', repair: '修复', preview: '预升级测试', 'destroy-preview': '删除测试环境' })[item.action] ?? '部署'} · ${item.application ? 'v' + item.application.version : item.taskId} · ${new Date(item.createdAt).toLocaleString()}`), id + '/task/' + item.taskId); button.type = 'button';
-        const output = element('pre'), cached = historyRecords.get(item.taskId); output.dataset.scrollKey = id + '/history-pre/' + item.taskId; if (cached) output.textContent = JSON.stringify(cached.job ?? cached, null, 2);
-        button.addEventListener('click', async () => {
-          if (historyRecords.has(item.taskId)) { historyRecords.delete(item.taskId); renderInstances(); return; }
-          const version = generation; button.disabled = true;
-          try { const record = await request(api + 'state', { taskId: item.taskId }); if (current(version)) { historyRecords.set(item.taskId, record); renderInstances(); } }
-          catch (error) { if (current(version)) notice(error.message, 'error'); }
-          finally { button.disabled = false; }
-        });
-        itemRow.append(button, output); records.append(itemRow);
-      }
-      if (state?.status !== 'imported') detailPanel.append(fold(id + '/history', '执行记录 · ' + (state?.history?.length ?? 0), records));
-      const result = element('pre', JSON.stringify(state?.deletion ?? (state?.status === 'imported' ? state.provenance : state?.job?.result ?? { status, errorCode: state?.errorCode ?? state?.job?.errorCode ?? null }), null, 2));
-      result.dataset.scrollKey = id + '/receipt-pre';
-      detailPanel.append(fold(id + '/receipt', state?.status === 'imported' ? '导入来源' : '最近回执', result));
-      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/[0-9]+$/.test(state?.runUrl ?? '')) {
-        const link = focusKey(element('a', 'GitHub Actions'), id + '/github-run'); link.href = state.runUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; detailPanel.append(link);
-      }
-    }
-    li.append(detailPanel); rows.push(li);
-  }
-  $('service-list').replaceChildren(...rows);
-  if (mainEl) mainEl.scrollTop = scroll;
-  for (const [key, top] of preScroll) if (top > 0) { const node = $('service-list').querySelector(`pre[data-scroll-key="${CSS.escape(key)}"]`); if (node) node.scrollTop = top; }
-  $('service-empty').hidden = rows.length > 0;
-  if (active) {
-    const target = document.querySelector(`[data-focus-key="${CSS.escape(active)}"]`);
-    (target ?? (!instances.has(active.split('/')[0]) || states.get(active.split('/')[0])?.status === 'deleted' ? $('service-add') : null))?.focus({ preventScroll: true });
-  }
-}
-async function loadUsage(instance, version) {
-  if (!instance?.connections || !session) return;
-  const sources = new Map(boundResources(instance).filter(row => row.id && row.connectionId).map(row => [row.connectionId + '/' + row.kind, row]));
-  await pool([...sources], async ([key, { kind, connectionId }]) => {
-    if (usagePending.has(key) || Date.now() - (usage.get(key)?.checkedAt ?? 0) < 60000) return;
-    usagePending.add(key);
-    try {
-      const result = await request('/api/admin/resources', { action: 'usage', connectionId, kind });
-      if (current(version)) { usage.set(key, result); renderInstances(); }
-    } catch { if (current(version)) usage.set(key, { status: 'unavailable', checkedAt: Date.now() }); }
-    finally { if (current(version)) usagePending.delete(key); }
-  }, 2);
-}
-function activeInstance(state) {
-  if (state?.status === 'deleted') return false;
-  return state?.status === 'deleting' || ['dispatching','dispatched','running'].includes(state?.verification?.status) || ['dispatching', 'dispatched', 'dispatch-unknown', 'running', 'submitting'].includes(state?.job?.status ?? state?.status);
-}
-async function refreshInstances(activeOnly = false) {
-  if (!session) return;
-  if (listBusy) { if (!activeOnly) pendingFullRefresh = true; return; }
-  const version = generation; listBusy = true;
-  try {
-    if (!activeOnly) {
-      const result = await request(api + 'services'); if (!current(version)) return;
-      instances = new Map(result.services.map(entry => [entry.id, entry]));
-      states = new Map([...states].filter(([id]) => instances.has(id)));
-    }
-    instances = new Map([...instances].sort((a, b) => b[1].createdAt - a[1].createdAt)); renderInstances();
-    await pool([...instances.keys()].filter(id => !activeOnly || activeInstance(states.get(id))), async id => {
-      try {
-        const state = await request(api + 'service-state', { instanceId: id, reconcile: true });
-        if (!current(version)) return; states.set(id, state); renderInstances();
-        if (state.status !== 'deleted') await loadUsage(state.instance, version);
-      } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, canVerify: false, canRetire: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
-    });
-  } catch (error) { if (current(version)) notice(error.message, 'error'); }
-  finally {
-    if (current(version)) {
-      listBusy = false; clearTimeout(pollTimer);
-      if (pendingFullRefresh) { pendingFullRefresh = false; void refreshInstances(false); }
-      else if ([...states.values()].some(activeInstance)) pollTimer = setTimeout(() => { if (!document.hidden) void refreshInstances(true); }, 5000);
-    }
-  }
-}
-
 async function openDeleteService(state, trigger) {
   const version = ++deletionGeneration, pageVersion = generation;
   deletionFocus = trigger; deletionReview = null; deletionSubmitting = false;
@@ -821,20 +619,19 @@ async function submit() {
   const summary = { id: instanceId, action: plan.operation?.action ?? 'deploy', previous: plan.operation?.previous ?? null,
     application: { id: plan.application.manifest.id, name: plan.application.manifest.name, version: plan.application.manifest.version, repository: plan.application.repository, sourceSha: plan.application.sourceSha },
     environment: plan.policy.environment, connections: plan.connections, resources: plan.resources, targets: [], accountId: connections.find(row => row.id === plan.connections.cloudflare.id)?.target, ...(plan.previewOf ? { previewOf: plan.previewOf } : {}) };
-  instances.set(instanceId, { id: instanceId, taskId: saved.taskId, createdAt: Date.now(), summary });
-  states.set(instanceId, { instance: summary, status: 'submitting', canUpdate: false }); renderInstances();
+  serviceList.submitting(instanceId, saved.taskId, summary);
   try {
     const { executionEnabled: _, ...body } = saved;
     const result = await request(api + 'submit', body); if (!current(version)) return;
-    states.set(instanceId, { ...result, instance: summary, canUpdate: false });
+    serviceList.setState(instanceId, { ...result, instance: summary, canUpdate: false });
     submitting = false; $('service-dialog').close(); notice(''); void refreshInstances();
   } catch {
     if (current(version)) {
-      states.set(instanceId, { instance: summary, taskId: saved.taskId, status: 'preparation-unconfirmed', canUpdate: false });
+      serviceList.setState(instanceId, { instance: summary, taskId: saved.taskId, status: 'preparation-unconfirmed', canUpdate: false });
       dialogNotice('提交未确认，请查看该实例状态；不要新建任务重试。', 'error'); notice('任务 ' + saved.taskId + ' 提交未确认', 'error');
       void refreshInstances();
     }
-  } finally { if (current(version)) { submitting = false; application = null; renderInstances(); controls(); } }
+  } finally { if (current(version)) { submitting = false; application = null; serviceList.render(); controls(); } }
 }
 async function submitImport() {
   if (!preview || submitting) return;
@@ -889,7 +686,7 @@ $('service-tabs').addEventListener('keydown', event => {
   target?.focus(); target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
 async function initialize() {
-  invalidate(); listBusy = false; scanning = false; scannedAt = 0;
+  invalidate(); scanning = false; scannedAt = 0;
   const version = generation; loading(1); notice('');
   try {
     const auth = await request('/api/admin/state'); if (!current(version)) return; session = auth;
@@ -902,5 +699,4 @@ async function initialize() {
   finally { if (current(version)) loading(-1); }
 }
 addEventListener('pagehide', invalidate); addEventListener('pageshow', event => { if (event.persisted) void initialize(); });
-addEventListener('visibilitychange', () => { if (!document.hidden && session && !$('service-dialog').open) void refreshInstances(); });
 void initialize();

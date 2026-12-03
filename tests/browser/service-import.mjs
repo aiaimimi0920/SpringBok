@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { serviceBrowser, ready } from './service-fixture.mjs';
+import { serviceBrowser, ready, setServicePageHidden } from './service-fixture.mjs';
 import { importProvider } from '../cloud/service-import-fixture.mjs';
 const suite = await serviceBrowser(), { page, state, errors, requests, f } = suite;
 importProvider(suite);
@@ -39,8 +39,14 @@ try {
   assert.equal(await page.locator('#service-review').isVisible(), false); state.importDenied = null;
   await page.locator('#service-submit').click(); await page.locator('#service-review').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#service-back').evaluate(el => el === document.activeElement), true);
+  const listReads = () => requests.filter(row => row.path === '/api/admin/deployments/services').length;
+  const beforeSubmit = listReads();
+  await setServicePageHidden(page, true); await setServicePageHidden(page, false);
+  assert.equal(listReads(), beforeSubmit);
   await page.locator('#service-submit').click(); await page.locator('#service-dialog').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.querySelector('.service-status')?.textContent === '已导入');
+  await page.waitForLoadState('networkidle');
+  assert.equal(listReads(), beforeSubmit + 1, 'the successful import refresh also satisfies the deferred foreground read');
   assert.match(await page.locator('#service-list').textContent(), /版本未知/);
   assert.equal(await page.getByRole('button', { name: '升级', exact: true }).isDisabled(), true);
   await page.getByRole('button', { name: '详情', exact: true }).click();

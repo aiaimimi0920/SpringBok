@@ -22,6 +22,12 @@ export async function ready(page, path = '/services') {
   await page.goto(origin + path);
   await page.waitForFunction(() => document.getElementById('service-loading').textContent === '' && document.getElementById('service-notice').textContent === '');
 }
+export function setServicePageHidden(page, hidden) {
+  return page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+  }, hidden);
+}
 export async function configureService(page, input, resource) {
   await page.locator('#service-add').click();
   const tab = page.locator('[role=tab][data-repository="owner/repo"]'); await tab.waitFor(); await tab.click();

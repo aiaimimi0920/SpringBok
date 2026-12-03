@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { serviceBrowser, ready } from './service-fixture.mjs';
+import { serviceBrowser, ready, setServicePageHidden } from './service-fixture.mjs';
 
 // Actual page, synthetic instance reads. No provider dispatch or deployment writes.
 const suite = await serviceBrowser(), { page, auth, requests, state, errors } = suite;
@@ -23,6 +23,12 @@ auth.intercept = async route => {
   return false;
 };
 const count = (path, id) => requests.filter(row => row.path === '/api/admin/deployments/' + path && (!id || row.body?.instanceId === id)).length;
+const nextStateRead = id => page.waitForResponse(response => response.url().endsWith('/service-state') && response.request().postDataJSON().instanceId === id);
+async function tickActive() {
+  // The card can already show the old status while the previous read is finishing.
+  await page.waitForLoadState('networkidle');
+  await Promise.all([nextStateRead('active'), page.clock.runFor(5100)]);
+}
 try {
   await page.clock.install();
   await ready(page);
@@ -30,30 +36,44 @@ try {
   assert.equal(count('services'), 1);
   assert.equal(count('service-state', 'complete'), 1);
   assert.equal(count('service-state', 'active'), 1);
-  await page.clock.runFor(5100);
+  await tickActive();
   await page.waitForFunction(() => document.querySelector('#service-list').textContent.includes('部署中'));
   assert.equal(count('services'), 1, 'timer must not reload the instance index');
   assert.equal(count('service-state', 'complete'), 1, 'terminal instances must not be polled');
   assert.equal(count('service-state', 'active'), 2);
   activeStatus = 'succeeded'; verification = { status: 'running', taskId: 'verification', createdAt: Date.now() };
-  await page.clock.runFor(5100);
+  await tickActive();
   await page.getByText('验证中', { exact: true }).waitFor();
   const beforeHidden = count('service-state');
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); dispatchEvent(new Event('visibilitychange')); });
+  await setServicePageHidden(page, true);
   await page.clock.runFor(10000);
   assert.equal(count('service-state'), beforeHidden);
   await Promise.all([
-    page.waitForResponse(response => response.url().endsWith('/service-state') && response.request().postDataJSON().instanceId === 'complete'),
-    page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); dispatchEvent(new Event('visibilitychange')); }),
+    nextStateRead('complete'), nextStateRead('active'),
+    setServicePageHidden(page, false),
   ]);
   assert.equal(count('services'), 2, 'visibility recovery must refresh the full index');
   assert.equal(count('service-state', 'complete'), 2);
+  await page.locator('#service-add').click();
+  await page.locator('#service-dialog[open]').waitFor();
+  const beforeDialog = [count('services'), count('service-state')];
+  await setServicePageHidden(page, true); await page.clock.runFor(10000);
+  await setServicePageHidden(page, false);
+  await setServicePageHidden(page, true); await setServicePageHidden(page, false);
+  await page.clock.runFor(6000);
+  assert.deepEqual([count('services'), count('service-state')], beforeDialog, 'resume must not interrupt the open editor');
+  await Promise.all([
+    nextStateRead('complete'), nextStateRead('active'),
+    page.locator('#service-close').click(),
+  ]);
+  assert.equal(count('services'), beforeDialog[0] + 1, 'repeated foreground transitions coalesce into one full read on close');
   verification = { ...verification, status: 'succeeded' };
-  await page.clock.runFor(5100);
+  await tickActive();
   await page.getByText('可用性已验证', { exact: true }).waitFor();
   const terminal = count('service-state');
   await page.clock.runFor(15000);
   assert.equal(count('service-state'), terminal, 'all terminal states must stop polling');
+  assert.equal(count('services'), beforeDialog[0] + 1);
   const active = page.locator('[data-instance-id="active"]');
   assert.equal(await active.getByRole('button', { name: '验证可用性', exact: true }).isEnabled(), true);
   assert.equal(await active.getByRole('button', { name: '退役登记', exact: true }).isEnabled(), true);
@@ -71,5 +91,5 @@ try {
   assert.match(await active.textContent(), /historical-result/);
   assert.equal(state.dispatches, 0);
   assert.deepEqual(errors, []);
-  console.log('PASS active-only polling: terminal exclusion, no repeated list fetch, verification, hidden/resume, terminal stop, stale capability rejection and preserved receipts, zero dispatches');
+  console.log('PASS active-only polling: terminal exclusion, hidden/resume, deferred dialog refresh, terminal stop, stale capability rejection and preserved receipts, zero dispatches');
 } finally { await suite.close(); }

@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { serviceBrowser, ready, configureService, reviewService } from './service-fixture.mjs';
-const suite = await serviceBrowser(), { page, input, resource, state, machine, receipt, auth, errors } = suite;
+import { serviceBrowser, ready, configureService, reviewService, setServicePageHidden } from './service-fixture.mjs';
+const suite = await serviceBrowser(), { page, input, resource, state, machine, receipt, auth, errors, requests } = suite;
 try {
   await ready(page); await configureService(page, input, resource); await reviewService(page);
   assert.match(await page.locator('#service-review').textContent(), /test-database/); assert.equal(await page.locator('#service-submit').isDisabled(), false);
   await page.locator('#service-back').click(); assert.equal(state.dispatches, 0); await reviewService(page);
+  const listReads = () => requests.filter(row => row.path === '/api/admin/deployments/services').length;
+  const beforeSubmit = listReads();
+  await setServicePageHidden(page, true); await setServicePageHidden(page, false);
+  assert.equal(listReads(), beforeSubmit);
   await page.locator('#service-submit').evaluate(button => { button.click(); button.click(); });
   await page.waitForFunction(() => !document.getElementById('service-dialog').open); assert.equal(state.dispatches, 1);
+  await page.waitForLoadState('networkidle');
+  assert.equal(listReads(), beforeSubmit + 1, 'submit refreshes the list once even when returning to an open confirmation');
   await ready(page); await page.getByText('等待执行', { exact: true }).waitFor();
   assert.equal((await machine('source')).status, 200); const permit = await machine(); assert.equal(permit.status, 200); receipt(await permit.json());
   await ready(page); await page.getByText('部署成功', { exact: true }).waitFor(); assert.equal(state.dispatches, 1);

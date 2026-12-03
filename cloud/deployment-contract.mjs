@@ -40,7 +40,8 @@ export function deploymentDeclaration(value) {
   for(const target of value.targets){
     exact(target,['kind','path',...(automatic?['account']:[]),...(target.kind==='email-routing'?['workerPath']:[])]);path(target.path);
     if(target.kind==='email-routing')validateEmailTarget(target,value,path);
-    else requireValue((['worker','domain'].includes(target.kind)||value.target==='cloudflare-suite'&&['pages','github-actions'].includes(target.kind))&&value.fields.some(f=>f.type==='text'&&f.required&&f.path.join('.')===target.path.join('.')));
+    else requireValue((['worker','domain'].includes(target.kind)||value.target==='cloudflare-suite'&&['pages','github-actions'].includes(target.kind))&&
+      (value.fields.some(f=>f.type==='text'&&f.required&&f.path.join('.')===target.path.join('.'))||optionalDomain(value,target)));
     if(automatic){if(target.kind==='github-actions')requireValue(target.account===null);else accountKey(target.account);}
   }
   validateSuite(value,path);
@@ -54,6 +55,10 @@ export function deploymentDeclaration(value) {
 }
 function validTemplate(value,accounts){return typeof value==='string'&&value.length>0&&value.length<=256&&!/[\x00-\x1f]/.test(value)&&!value.replaceAll('{instance}','').replace(/\{subdomain:([A-Za-z][A-Za-z0-9_]*)\}/g,(all,key)=>accounts.some(a=>a.key===key)?'':all).match(/[{}]/);}
 export const deploymentValue=(root,parts)=>parts.reduce((v,k)=>v?.[k],root);
+export function optionalDomain(d,target){
+  return d.schemaVersion===2 && d.accountMode==='single' && d.target==='cloudflare-workers' && target.kind==='domain' &&
+    deploymentValue(d.defaults,target.path)==='' && d.fields.some(f=>f.path.join('.')===target.path.join('.')&&f.type==='text'&&f.required===false&&f.template===null);
+}
 export function deploymentSecrets(declaration){return declaration.schemaVersion===2?[...declaration.accounts.map(a=>a.secret),...(declaration.administrator?[declaration.administrator.secret]:[]),...(declaration.github?[declaration.github.secret]:[]),...(declaration.applicationSecrets??[])]:['CLOUDFLARE_API_TOKEN'];}
 export function deploymentTemplate(template,environment,facts={}){return template.replaceAll('{instance}',environment).replace(/\{subdomain:([A-Za-z][A-Za-z0-9_]*)\}/g,(_,key)=>{const value=facts[key]?.subdomain;requireValue(typeof value==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value));return value;});}
 function label(value){requireValue(typeof value==='string'&&value.trim().length>0&&value.length<=100&&!/[\x00-\x1f]/.test(value));}
@@ -67,6 +72,11 @@ export function deploymentInput(input) {
   if(input.action==='preview'&&Object.hasOwn(input,'administrator')){keys.push('administrator');exact(input.administrator,['profile',...(Object.hasOwn(input.administrator,'override')?['override']:[])]);connectionReference(input.administrator.profile);if(input.administrator.override)connectionReference(input.administrator.override);}
   if(input.action==='preview'&&Object.hasOwn(input,'domains')){keys.push('domains');requireValue(object(input.domains)&&Object.keys(input.domains).length<=8);for(const row of Object.values(input.domains)){exact(row,['resource','subdomain']);connectionReference(row.resource);requireValue(typeof row.subdomain==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(row.subdomain));}}
   if(input.action==='preview'&&Object.hasOwn(input,'instance')){keys.push('instance');exact(input.instance,['id','previousTaskId']);for(const value of Object.values(input.instance))requireValue(typeof value==='string'&&/^dc-[a-f0-9]{32}$/.test(value));}
+  if(input.action==='preview'&&Object.hasOwn(input,'domainMigration')){
+    keys.push('domainMigration');
+    requireValue(input.domainMigration===true && input.instance && input.domains && Object.keys(input.domains).length &&
+      object(input.values) && !Object.keys(input.values).length && !input.administrator && !input.applicationSecrets && !input.rotateApplicationSecrets);
+  }
   exact(input,keys);
   requireValue(['application','preview'].includes(input.action));connectionReference(input.github);requireValue(typeof input.sourceSha==='string'&&/^[a-f0-9]{40}$/.test(input.sourceSha));
   if(Object.hasOwn(input,'repository'))requireValue(typeof input.repository==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(input.repository));
@@ -95,6 +105,7 @@ export function deploymentConfiguration(declaration, values, resources, accountI
 export function deploymentTargets(declaration,configuration){const targets=declaration.targets.flatMap(target=>{
   if(target.kind==='email-routing')return emailTarget(target,declaration,configuration);
   const value=deploymentValue(configuration,target.path);requireValue(typeof value==='string');
+  if(value===''&&optionalDomain(declaration,target))return [];
   if(['worker','pages'].includes(target.kind))requireValue(/^[a-z][a-z0-9-]{1,62}$/.test(value));
   else if(target.kind==='github-actions')requireValue(workflowTarget(value));
   else{const url=new URL(value);requireValue(url.protocol==='https:'&&url.origin===value&&!url.username&&!url.password&&!url.port&&(declaration.schemaVersion===2||!url.hostname.endsWith('.workers.dev')));}

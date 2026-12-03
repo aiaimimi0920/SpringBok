@@ -119,5 +119,28 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 此 key 不授予绕过锁或恢复权限。应用字段与执行结果见 [部署声明](deployment.md)和
 [请求与生命周期](lifecycle.md)。
 
+### 同实例域名迁移
+
+仅用于已受管的单账号 Workers 服务，旧、新应用均为 SBA v3。草稿仍为 `action: "preview"`；
+锁定当前 `instance: {id,previousTaskId}`、活动连接、相同环境和更高版本的固定 SHA。
+传 `domainMigration: true`、空的 `values`/`resources`，并用 `domains` **逐个选中新地址**：
+
+```json
+{
+  "server.url": {"resource":{"id":"11111111-1111-4111-8111-111111111111","revision":1},"subdomain":"auth"},
+  "server.accountUrl": {"resource":{"id":"11111111-1111-4111-8111-111111111111","revision":1},"subdomain":"account"}
+}
+```
+
+上面是 `domains` 子对象，示例 ID 要替换为本次读取的 Zone 登记。可替换现有域，或在声明末尾
+增加选中的可选域；不能删除目标、轮换秘密、变更 Worker、数据资源、后台初始化或其他公开配置。
+计划和提交均重查域名归属与占用。审阅 `plan.operation.domainMigration` 中每个 `{path,from,to}`，
+`from: null` 表示此前没有这个目标；只有确认的正式 `update` 会派发，没有新 runner 权限或新实例。
+旧域不自动释放给其他实例，即便清理现有服务也不能据此认定历史域可再分配。
+成功后按新 head 正常续更。若需改回，必须用更高版本、对原 Zone 单独规划和核验；
+未知回执只查原任务，不靠第二个任务重放。若账号执行通道被占、任务已登记但尚未开始，
+只允许管理站对原 taskId 使用既有准备恢复，再核原 Zone 登记版本、DNS、目标和计划摘要；
+API key 不获得恢复权限。限时机器委托不能选择或接管域名迁移。
+
 实现入口为 `cloud/deployment-key.mjs`；合同与完整合成部署链在
 `tests/cloud/deployment-key.test.mjs`。不自动执行本文描述的云配置或业务部署。

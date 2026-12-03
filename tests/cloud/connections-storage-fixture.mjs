@@ -1,6 +1,9 @@
 import { ConnectionVault as Vault } from '../../cloud/connections-store.mjs';
-import { ConnectedDeployment as ConnectedStore } from '../../cloud/connected-store.mjs';
-export { default, TargetMailbox, OwnerCatalog, NodeMailbox, NodeTelemetry, SbaDeployment, DeploymentLocks } from '../../cloud/worker.mjs';
+import { ConnectedDeployment as ConnectedStore, DeploymentLocks as Locks } from '../../cloud/connected-store.mjs';
+export { default, TargetMailbox, OwnerCatalog, NodeMailbox, NodeTelemetry, SbaDeployment } from '../../cloud/worker.mjs';
+export class DeploymentLocks extends Locks {
+  claimError(...args) { try { this.claim(...args); return null; } catch (error) { return error.message; } }
+}
 export class ConnectedDeployment extends ConnectedStore {
   expirePermit() {
     const sql=this.ctx.storage.sql,job=JSON.parse(this.rawJob());

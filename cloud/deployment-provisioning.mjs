@@ -36,7 +36,8 @@ export async function automaticDraft(vault,owner,input,application){
     previous=prior.plan.configuration;
     requireSba(prior.plan.application.declaration.schemaVersion===2);
     resources=structuredClone(prior.plan.resources);
-    values={...Object.fromEntries(declaration.fields.map(field=>[field.path.join('.'),field.path.reduce((value,key)=>value?.[key],prior.plan.configuration)])),...input.values};
+    const inherited=declaration.fields.map(field=>[field.path.join('.'),deploymentValue(previous,field.path)]);
+    values={...Object.fromEntries(inherited.filter(([,value])=>value!==undefined)),...values};
   }else for(const field of declaration.resources){
     const source=accounts[field.account],name=deploymentTemplate(field.nameTemplate,input.environment,facts);
     requireSba(/^[a-z][a-z0-9-]{1,62}$/.test(name));

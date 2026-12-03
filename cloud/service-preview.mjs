@@ -1,6 +1,6 @@
 import { connectedStub, connectedTaskId } from './connected-store.mjs';
 import { serviceEntries } from './service-instance.mjs';
-import { deploymentTargets, deploymentValue } from './deployment-contract.mjs';
+import { deploymentTargets, deploymentValue, optionalDomain } from './deployment-contract.mjs';
 import { exactSba, requireSba, requirePlan, canonicalSba, sbaDigest, sbaRequest, connectedSbaPolicy } from './sba-control.mjs';
 import { compareVersions } from '../src/sba/contract.mjs';
 import { resourceIdentity, validatePreviewInventory } from '../src/sba/preview.mjs';
@@ -71,11 +71,12 @@ export async function servicePreviewDraft(vault, owner, input) {
   requirePlan(candidate.manifest.schemaVersion === 3 && d.schemaVersion === 2 && candidate.manifest.id === old.application.manifest.id && canonicalSba(candidate.manifest.runtime) === canonicalSba(old.application.manifest.runtime), 'declaration-incompatible');
   requirePlan(input.sourceSha !== job.request.sourceSha && compareVersions(candidate.manifest.version, job.request.applicationVersion) > 0, 'version-not-newer');
   // 每个可写目标必须从新实例名派生，不能默默继承线上 Worker/域名。
-  requireSba(d.targets.every(target => target.kind === 'email-routing' || d.fields.find(field => canonicalSba(field.path) === canonicalSba(target.path))?.template?.includes('{instance}')));
+  requireSba(d.targets.every(target => optionalDomain(d,target) || target.kind === 'email-routing' || d.fields.find(field => canonicalSba(field.path) === canonicalSba(target.path))?.template?.includes('{instance}')));
   requireSba(d.targets.some(target => ['domain', 'worker', 'pages'].includes(target.kind)));
   requireSba(old.application.declaration.resources.every(resource => d.resources.some(row => row.key === resource.key && row.kind === resource.kind)));
   const values = Object.fromEntries(d.fields.filter(field => field.template === null).map(field => [field.path.join('.'), deploymentValue(old.configuration, field.path)]));
   for (const target of d.targets.filter(row => row.kind === 'email-routing')) values[target.path.join('.')] = null;
+  for (const target of d.targets.filter(row => optionalDomain(d,row))) values[target.path.join('.')] = '';
   const accounts = Object.fromEntries(d.accounts.slice(1).map(account => { const ref = connections['cloudflare_' + account.key]; requireSba(ref); return [account.key, ref]; }));
   const plan = await vault.deploymentDraft(owner, { action: 'preview', github: connections.github, repository: old.application.repository, sourceSha: input.sourceSha,
     cloudflare: connections.cloudflare, environment: input.environment, values, resources: {}, accounts,

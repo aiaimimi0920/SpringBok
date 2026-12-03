@@ -1,5 +1,5 @@
 import { readJson } from './connections-provider.mjs';
-import { deploymentDeclaration, connectionReference } from './deployment-contract.mjs';
+import { deploymentDeclaration, connectionReference, optionalDomain } from './deployment-contract.mjs';
 import { sbaDigest, requireSba, exactSba, canonicalSba } from './sba-control.mjs';
 import { discoverResources } from './resources.mjs';
 
@@ -109,7 +109,11 @@ export async function inspectImported(owner, application, accountId, token, comp
   if (legacy) {
     // Old provenance remains a separate record. It does not certify today's code.
     requireSba(legacy.request.repository === application.repository && legacy.request.applicationId === application.manifest.id);
-    for (const target of application.declaration.targets) requireSba(targets.some(row => row.kind === target.kind && row.value === at(legacy.request.configuration, target.path)));
+    for (const target of application.declaration.targets) {
+      const value = at(legacy.request.configuration, target.path);
+      if ((value === undefined || value === '') && optionalDomain(application.declaration,target)) continue;
+      requireSba(targets.some(row => row.kind === target.kind && row.value === value));
+    }
     for (const declared of application.declaration.resources) requireSba([...resources.values()].some(row => row.kind === declared.kind && row.remoteId === at(legacy.request.configuration, declared.idPath)));
   }
   const instance = { id, action: 'import', accountId, environment: legacy?.request.environment ?? null, connections,

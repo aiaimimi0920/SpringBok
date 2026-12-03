@@ -5,6 +5,7 @@ import { sbaPolicy, connectedSbaPolicy, sbaRequest, sbaDigest, canonicalSba, req
 import { importedId } from './service-import.mjs';
 import { cancellationRecord } from './deployment-cancellation.mjs';
 import { deploymentScope } from './deployment-suite.mjs';
+import { migratedClaimKeys } from './domain-migration.mjs';
 import { repairPreviewContext, repairPreviewBaseline } from '../src/sba/repair.mjs';
 import { repairCleanupContext, cleanupRepairable, repairedCleanup } from '../src/sba/cleanup-repair.mjs';
 import { partialCleanupRepairable, repairCleanupProgress } from '../src/sba/cleanup-progress.mjs';
@@ -201,6 +202,17 @@ export class ConnectedDeployment extends SbaDeployment {
   recoverAuthorized(){throw new Error('connected recovery not authorized');}
 }
 export class DeploymentLocks extends DurableObject {
+  checkDomainAvailability(owner,instance,origins) {
+    ownerId(owner);connectedTaskId(instance.id);connectedTaskId(instance.previousTaskId);
+    requireSba(Array.isArray(origins)&&origins.length>0&&origins.length<=8);
+    const sql=this.ctx.storage.sql, prior=JSON.parse(sql.exec('SELECT identity FROM deployment_claims WHERE task=?',instance.previousTaskId).one().identity);
+    requireSba(prior.owner===owner&&(prior.instanceId??prior.taskId)===instance.id);
+    for(const origin of origins){
+      requireSba(typeof origin==='string'&&origin.startsWith('https://')&&origin.length<=261);
+      const row=sql.exec('SELECT task FROM deployment_keys WHERE key=?','identity:'+origin).toArray()[0];
+      requirePlan(!row||row.task===instance.id,'resource-identity-conflict');
+    }
+  }
   claimDeletion(owner, instanceId, operationId, accountId, keys, digest) {
     ownerId(owner); connectedTaskId(operationId); requireSba(importedId(instanceId) || /^dc-[a-f0-9]{32}$/.test(instanceId));
     requireSba(this.ctx.id.toString() === this.env.DEPLOYMENT_LOCKS.idFromName(`deployment-account/v1/${accountId}`).toString());
@@ -224,7 +236,12 @@ export class DeploymentLocks extends DurableObject {
       requireSba(row.instance === instanceId && row.owner === owner && row.digest === digest);
       if (row.finished) return { released: true };
       requireSba(sql.exec('SELECT task FROM deployment_lane WHERE id=1').one().task === operationId);
-      sql.exec('DELETE FROM deployment_keys WHERE task=?', instanceId);
+      // The deletion inventory certifies current objects, not a historically detached
+      // hostname. Do not recycle its reservation on the strength of an unrelated DELETE.
+      sql.exec(`DELETE FROM deployment_keys WHERE task=? AND key NOT IN (
+        SELECT 'identity:'||json_extract(edge.value,'$.from') FROM deployment_claims d,
+          json_each(d.identity,'$.domainMigration') edge WHERE json_extract(d.identity,'$.instanceId')=?
+          AND json_type(edge.value,'$.from')='text')`, instanceId, instanceId);
       if (importedId(instanceId)) sql.exec('DELETE FROM import_keys WHERE instance=?', instanceId);
       sql.exec('UPDATE deletion_claims SET finished=1 WHERE operation=?', operationId);
       sql.exec('UPDATE deployment_lane SET task=NULL WHERE id=1');
@@ -284,7 +301,8 @@ export class DeploymentLocks extends DurableObject {
     requireSba(deploymentScope(accountId));
     ownerId(owner);connectedTaskId(taskId);requireSba(/^[a-f0-9]{64}$/.test(digest)&&typeof scope==='string'&&scope.length<=300&&Array.isArray(resourceKeys)&&resourceKeys.length<=32&&Array.isArray(observed)&&observed.length<=256);
     requireSba(this.ctx.id.toString()===this.env.DEPLOYMENT_LOCKS.idFromName(`deployment-account/v1/${accountId}`).toString());
-    if(update){exactSba(update,['instanceId','previousTaskId']);connectedTaskId(update.instanceId);connectedTaskId(update.previousTaskId);requireSba(taskId!==update.previousTaskId&&taskId!==update.instanceId);}
+    const migrating = update && !repair && Object.hasOwn(update,'domainMigration');
+    if(update){exactSba(update,['instanceId','previousTaskId',...(migrating?['domainMigration']:[])]);connectedTaskId(update.instanceId);connectedTaskId(update.previousTaskId);requireSba(taskId!==update.previousTaskId&&taskId!==update.instanceId);}
     const keys=[...new Set(resourceKeys)].sort(),identity=canonicalSba({owner,taskId,scope,resourceKeys:keys,digest,...(update??{})});
     return this.ctx.storage.transactionSync(()=>{
       const sql=this.ctx.storage.sql,tables=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deployment_claims','deployment_keys','deployment_lane')").toArray();
@@ -296,13 +314,23 @@ export class DeploymentLocks extends DurableObject {
       }
       requirePlan(repair?lane[0].task===update.previousTaskId:lane[0].task===null,'account-lane-busy');
       requirePlan(sql.exec('SELECT COUNT(*) AS n FROM deployment_claims').one().n<4096,'capacity-limit-reached');
+      let added;
       if(update){
         const claims=sql.exec('SELECT identity FROM deployment_claims ORDER BY rowid').toArray().map(r=>JSON.parse(r.identity));
         const chain=claims.filter(r=>(r.instanceId??r.taskId)===update.instanceId),head=chain.at(-1),root=chain[0];
-        requireSba(root?.taskId===update.instanceId&&head?.taskId===update.previousTaskId&&root.owner===owner&&head.owner===owner&&root.scope===scope&&head.scope===scope&&canonicalSba(root.resourceKeys)===canonicalSba(keys)&&canonicalSba(head.resourceKeys)===canonicalSba(keys));
+        requireSba(root?.taskId===update.instanceId&&head?.taskId===update.previousTaskId&&root.owner===owner&&head.owner===owner&&root.scope===scope&&head.scope===scope);
+        for(const key of new Set([...root.resourceKeys,...head.resourceKeys].filter(k=>!keys.includes(k)))) requireSba(sql.exec('SELECT task FROM deployment_keys WHERE key=?',key).toArray()[0]?.task===update.instanceId);
+        if(migrating) added=migratedClaimKeys(head.resourceKeys,keys,update.domainMigration);
+        else requireSba(canonicalSba(head.resourceKeys)===canonicalSba(keys));
       }
       for(const value of observed){requireSba(typeof value==='string'&&value.length<=256);const held=sql.exec('SELECT task FROM deployment_keys WHERE key=?','identity:'+value).toArray()[0];requirePlan(!held||update&&held.task===update.instanceId,'resource-identity-conflict');}
-      for(const key of ['environment:'+scope,...keys]){requireSba(typeof key==='string'&&key.length<=350);if(update)requireSba(sql.exec('SELECT task FROM deployment_keys WHERE key=?',key).toArray()[0]?.task===update.instanceId);else{requirePlan(!sql.exec('SELECT task FROM deployment_keys WHERE key=?',key).toArray().length,'resource-identity-conflict');sql.exec('INSERT INTO deployment_keys VALUES(?,?)',key,taskId);}}
+      for(const key of ['environment:'+scope,...keys]){
+        requireSba(typeof key==='string'&&key.length<=350);
+        const held=sql.exec('SELECT task FROM deployment_keys WHERE key=?',key).toArray()[0];
+        if(update&&!added?.has(key))requireSba(held?.task===update.instanceId);
+        else if(held)requirePlan(update&&held.task===update.instanceId,'resource-identity-conflict');
+        else sql.exec('INSERT INTO deployment_keys VALUES(?,?)',key,update?.instanceId??taskId);
+      }
       sql.exec('INSERT INTO deployment_claims VALUES(?,?)',taskId,identity);sql.exec('UPDATE deployment_lane SET task=? WHERE id=1',taskId);return {claimed:true};
     });
   }

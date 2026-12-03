@@ -5,6 +5,7 @@ import { issuer, origin as adminOrigin } from './admin-fixture.mjs';
 import { serviceFixture, updatedSha } from './service-fixture.mjs';
 import { policy, sourceSha } from './sba-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
+import { domainMigrationCase } from './domain-migration-suite.mjs';
 
 const apiOrigin = 'https://deployment-api.example.invalid';
 const rawKey = 'sbk_' + 'b'.repeat(64);
@@ -35,6 +36,13 @@ async function apiFixture(t, { permanent = false } = {}) {
   const configure = async changes => { Object.assign(f.bindings, changes); await f.restart(); };
   return { ...fixture, grant, call, session, post, configure };
 }
+
+test('explicit registered domain migration preserves the instance, data, retained claims, isolated previews and subsequent updates', async t => {
+  await domainMigrationCase(await apiFixture(t));
+});
+test('reserved domain migration resumes only the approved task and revalidates the original Zone choices', async t => {
+  await domainMigrationCase(await apiFixture(t),true);
+});
 
 test('deployment API session and readonly indexes use the configured owner without Access or secret disclosure', async t => {
   const { f, state, grant, call, session, auth } = await apiFixture(t), before = state.requests.length;

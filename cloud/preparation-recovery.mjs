@@ -9,6 +9,7 @@ import { serviceEntries } from './service-instance.mjs';
 import { resolveDeploymentDomains } from './deployment-domains.mjs';
 import { setDeploymentValue } from './deployment-contract.mjs';
 import { migrationEdges } from './domain-migration.mjs';
+import { parallelScope } from './deployment-lanes.mjs';
 
 export function recoverableFirstPreparation(record) {
   const preparation = record?.preparation, plan = preparation?.intent;
@@ -149,16 +150,19 @@ export async function preparationRecoveryRequest(env, vault, session, action, in
   requireSba(record.digest === plan.digest && canonicalSba({ ...plan.policy.github, applicationRepository: current.github.applicationRepository }) === canonicalSba(current.github) && plan.policy.runnerOrigin === current.runnerOrigin);
   const legacy = legacyIdentities(sbaPolicy(env).configuration);
   requireSba(deploymentIdentities(plan).every(value => !legacy.includes(value)));
+  const accountIds = record.accountIds ?? [record.accountId];
+  const scope = accountIds.length === 1 ? parallelScope(plan) : null;
+  const checkAvailability = () => Promise.all(accountIds.map(id =>
+    accountStub(env, id).assertUnclaimedAndLaneFree(input.taskId, session.actor, scope)));
   if (action === 'resume-plan') {
-    const accountIds = record.accountIds ?? [record.accountId];
-    for (const id of accountIds) await accountStub(env, id).assertUnclaimedAndLaneFree(input.taskId);
+    await checkAvailability();
     const expiresAt = Date.now() + 120000;
     return { taskId: input.taskId, digest: record.digest, expiresAt,
       confirmation: await signSession(session, 'preparation-confirm', [input.taskId, record.digest, expiresAt]), instance: record.service };
   }
   requireSba(input.digest === record.digest && Number.isSafeInteger(input.expiresAt) && input.expiresAt > Date.now() && input.expiresAt <= Date.now() + 120000 &&
     sameProof(input.confirmation, await signSession(session, 'preparation-confirm', [input.taskId, input.digest, input.expiresAt])));
-  if(record.domainMigration)await accountStub(env,record.accountId).assertUnclaimedAndLaneFree(input.taskId);
+  await checkAvailability();
   const recoveryId = crypto.randomUUID();
   const reserved = await vault.beginPreparationRecovery(session.actor, input.taskId, input.digest, recoveryId);
   return executeReserved(env, session.actor, input.taskId, plan, reserved, recoveryId);

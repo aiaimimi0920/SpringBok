@@ -31,7 +31,7 @@
 | resources[] | idPath、namePath | 云 ID 写入路径；名称路径可为 null，R2 使用 bucket 名称作为 ID |
 | resources[] | account、nativeAccount | 所属逻辑账号；nativeAccount 可为 null，否则要求原生绑定同账号 |
 | resources[] | nameTemplate | 必须包含 `{instance}` 的资源名称模板 |
-| targets[] | kind、path、account | worker/domain/email-routing；套件另可 pages/github-actions。普通 path 引用必填 text 字段；邮件目标见下文。github-actions 的 account 必须为 null，其余引用逻辑云账号 |
+| targets[] | kind、path、account | worker/domain/email-routing；套件另可 pages/github-actions。普通 path 引用必填 text 字段；单账号 Workers 的可选域名及邮件目标例外见下文。github-actions 的 account 必须为 null，其余引用逻辑云账号 |
 | targets[] | workerPath | 仅 email-routing 必需；引用同一逻辑 account 下已声明的 worker target 路径 |
 | administrator | emailPath、secret | 邮箱公开配置路径；密码秘密名不能复用账号 secret |
 | github | repositoryPath、secret | 平台写入已核验来源仓库的路径、来自该 GitHub 连接的秘密名称；不得与其他路径或秘密名重叠 |
@@ -44,6 +44,12 @@ Worker 名称匹配 `[a-z][a-z0-9-]{1,62}`。域名目标必须为 HTTPS origin�
 MX/TXT 可保留，与 HTTP Worker Custom Domain 共存；平台不删除或修改这些邮件/验证
 记录。A/AAAA/CNAME、其他类型、返回外部主机名、不完整列表或超过 100 项仍拒绝，不
 覆盖已有 HTTP 地址。应用仍须自行核对 Custom Domain 占用和部署后的绑定/业务结果。
+
+**可选品牌域。** 仅 `schemaVersion: 2`、`target: cloudflare-workers`、`accountMode: single`
+的 `domain` 可引用 `type: text`、`required: false`、`template: null`、默认值为 `""` 的字段。
+空串表示没有这个目标，不分配身份键；非空必须是规范 HTTPS origin。隔离预升级强制将该字段置空，
+不复制生产域名；导入仍按供应商实际绑定登记，不因声明可选而忽略已经挂载的域。
+同实例变更须按 [API 的域名迁移流程](api.md)显式选择登记 Zone，普通更新不能修改域名。
 
 Pages 项目名沿用同一保守名称规则。github-actions 目标值为 `.github/workflows/name.yml@instance`
 或 `.yaml`；文件名只接受字母、数字、下划线、连字符，环境后缀必须等于当前实例环境。

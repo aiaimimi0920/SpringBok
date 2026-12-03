@@ -21,7 +21,7 @@ export async function automationAnchor(env, session) {
 }
 
 function updatePlan(plan, scope) {
-  requireSba(!plan.previewOf && !plan.verificationOf && plan.operation?.action === 'update' &&
+  requireSba(!plan.previewOf && !plan.verificationOf && plan.operation?.action === 'update' && !plan.operation.domainMigration &&
     plan.operation.instanceId === scope.instanceId && plan.operation.previousTaskId === scope.previousTaskId &&
     sameRepository(plan.application.repository, scope.repository) && plan.application.sourceSha === scope.sourceSha && plan.policy.sourceSha === scope.sourceSha);
 }

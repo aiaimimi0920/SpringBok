@@ -1,7 +1,8 @@
-import { connectedStub, connectedTaskId } from './connected-store.mjs';
+import { accountStub, connectedStub, connectedTaskId } from './connected-store.mjs';
 import { sbaDigest, sbaRequest, canonicalSba, requireSba, requirePlan } from './sba-control.mjs';
 import { compareVersions } from '../src/sba/contract.mjs';
 import { deploymentTargets } from './deployment-contract.mjs';
+import { migrationEdges } from './domain-migration.mjs';
 
 export const serviceId = entry => entry.service?.id ?? entry.taskId;
 export const serviceEntries = (index, id) => index.filter(entry => serviceId(entry) === id);
@@ -16,7 +17,7 @@ export function serviceSummary(taskId, plan) {
     targets: deploymentTargets(plan.application.declaration, plan.configuration), ...(plan.accounts?{accounts:plan.accounts}:{}), ...(plan.previewOf?{previewOf:plan.previewOf}:{}) };
 }
 
-export async function updateOperation(vault, owner, instance, plan) {
+export async function updateOperation(vault, owner, instance, plan, selectedDomains = null) {
   connectedTaskId(instance.id); connectedTaskId(instance.previousTaskId);
   const index = await vault.deploymentIndex(owner), entries = serviceEntries(index, instance.id);
   requireSba(entries.length && entries[0].taskId === instance.previousTaskId);
@@ -28,13 +29,15 @@ export async function updateOperation(vault, owner, instance, plan) {
     plan.application.manifest.id === old.application.manifest.id && plan.policy.environment === old.policy.environment &&
     canonicalSba(plan.application.manifest.runtime) === canonicalSba(old.application.manifest.runtime) &&
     plan.connections.cloudflare.id === old.connections.cloudflare.id &&
-    canonicalSba(plan.configuration) === canonicalSba(old.configuration) &&
-    canonicalSba(identities(plan.resources)) === canonicalSba(identities(old.resources)) &&
+    canonicalSba(identities(plan.resources)) === canonicalSba(identities(old.resources)), 'declaration-incompatible');
+  const edges = selectedDomains ? migrationEdges(old, plan, selectedDomains) : null;
+  if (!edges) requirePlan(canonicalSba(plan.configuration) === canonicalSba(old.configuration) &&
     canonicalSba(deploymentTargets(plan.application.declaration, plan.configuration)) === canonicalSba(deploymentTargets(old.application.declaration, old.configuration)), 'declaration-incompatible');
   requirePlan(plan.policy.sourceSha !== job.request.sourceSha && compareVersions(plan.application.manifest.version, job.request.applicationVersion) > 0, 'version-not-newer');
+  if (edges) await accountStub(vault.env,plan.accounts.runtime.accountId).checkDomainAvailability(owner,instance,edges.map(edge=>edge.to));
   const operation = { action: 'update', instanceId: instance.id, previousTaskId: instance.previousTaskId,
     previous: { sourceSha: job.request.sourceSha, applicationVersion: job.request.applicationVersion },
-    previousResultDigest: await sbaDigest(job.result) };
+    previousResultDigest: await sbaDigest(job.result), ...(edges ? {domainMigration: edges} : {}) };
   sbaRequest(plan.policy, 'service-update-validation', plan.application.manifest, operation);
   return operation;
 }

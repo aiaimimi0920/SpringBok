@@ -15,7 +15,8 @@ async function domainRead(url, token, transport, code) {
 // only selected registrations and re-read provider ownership at plan AND submit.
 export async function resolveDeploymentDomains(vault, owner, input, declaration, accounts, transport) {
   const choices = input.domains ?? {}, values = { ...input.values }, names = new Set();
-  requireSba(!Object.keys(choices).length || declaration.schemaVersion === 2 && !input.instance);
+  requireSba(!Object.keys(choices).length || declaration.schemaVersion === 2 &&
+    (!input.instance || input.domainMigration && declaration.accountMode === 'single' && declaration.target === 'cloudflare-workers'));
   for (const [path, choice] of Object.entries(choices)) {
     const target = declaration.targets.find(row => row.kind === 'domain' && row.path.join('.') === path);
     requireSba(target && !Object.hasOwn(values, path));
@@ -32,7 +33,7 @@ export async function resolveDeploymentDomains(vault, owner, input, declaration,
     check(result.success === true && result.result?.id === zone.remoteId && result.result.account?.id === account.accountId &&
       result.result.status === 'active' && result.result.name === zone.name && hostname(zone.name), 'domain-zone-mismatch');
     const domain = `${choice.subdomain}.${zone.name}`;
-    requireSba(hostname(domain) && !names.has(domain)); names.add(domain);
+    requireSba(hostname(domain) && !names.has(domain) && (!input.domainMigration || !domain.endsWith('.workers.dev'))); names.add(domain);
     const dns = await domainRead(`https://api.cloudflare.com/client/v4/zones/${zone.remoteId}/dns_records?name=${encodeURIComponent(domain)}&per_page=100`, token, transport, 'domain-dns-read-failed');
     check(dns.success === true && Array.isArray(dns.result) && Number.isSafeInteger(dns.result_info?.total_count), 'domain-dns-read-failed');
     check(dns.result.length <= 100 && dns.result.length === dns.result_info.total_count && dns.result.every(record =>

@@ -183,7 +183,7 @@ export class ConnectionVault extends DurableObject {
     const policy={...base,github:{...base.github,applicationRepository:repository},sourceSha:input.sourceSha,environment:input.environment,configuration,secretNames:manifest.secrets};
     sbaPolicy({...this.env,SBA_POLICY:JSON.stringify(policy)});
     const plan={application,policy,connections:{github:input.github,cloudflare:input.cloudflare},resources,configuration,...(automatic??{})};
-    if(input.instance)plan.operation=await updateOperation(this,owner,input.instance,plan);
+    if(input.instance)plan.operation=await updateOperation(this,owner,input.instance,plan,input.domainMigration?Object.keys(input.domains):null);
     return {...plan,digest:await sbaDigest({application,policy,connections:plan.connections,resources,...(automatic?{accounts:plan.accounts,credentials:plan.credentials}:{}),...(plan.applicationSecrets?{applicationSecrets:plan.applicationSecrets}:{}),...(plan.operation?{operation:plan.operation}:{})})};
   }
   deploymentGuard(owner){

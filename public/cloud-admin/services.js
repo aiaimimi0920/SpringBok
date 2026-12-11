@@ -85,7 +85,7 @@ function invalidate() {
 }
 async function request(path, body, timeoutMs = 0) {
   const version = generation;
-  const readOnly = !body || ['/catalog', '/versions', '/application', '/service-state', '/state', '/reconcile'].some(s => path.endsWith(s)) ||
+  const readOnly = !body || ['/catalog', '/versions', '/application', '/service-state', '/state', '/reconcile', '/observe-plan'].some(s => path.endsWith(s)) ||
     (path === '/api/admin/resources' && ['inventory', 'usage'].includes(body?.action));
   const deadline = timeoutMs || (readOnly ? 30000 : 0);
   const controller = readOnly || deadline ? new AbortController() : null;

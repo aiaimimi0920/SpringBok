@@ -11,12 +11,13 @@ import { canRestartUpdate } from './unstarted-update-recovery.mjs';
 import { completedPreview } from './service-preview.mjs';
 import { repairedCleanup } from '../src/sba/cleanup-repair.mjs';
 import { retirementSupported } from './service-retirement.mjs';
+import { observationEligible } from './service-observation.mjs';
 
 async function deletionState(env, vault, owner, state, lookup = null) {
   const retirement = lookup ? lookup.retirement : await vault.retirementRecord(owner, state.instance.id);
-  if (retirement) return { ...state, retirement, status: 'retired', canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canVerify: false, canRestart: false, canResume: false, canRetire: false };
+  if (retirement) return { ...state, retirement, status: 'retired', canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canVerify: false, canRestart: false, canResume: false, canRetire: false, canObserve: false };
   const deletion = lookup ? lookup.deletion : await vault.deletionRecord(owner, state.instance.id);
-  if (deletion) return { ...state, deletion, status: deletion.status === 'deleting' && Date.now() - deletion.updatedAt > 120000 ? 'delete-unknown' : deletion.status, canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: connectedEnabled(env) && deletion.status === 'delete-unknown' };
+  if (deletion) return { ...state, deletion, status: deletion.status === 'deleting' && Date.now() - deletion.updatedAt > 120000 ? 'delete-unknown' : deletion.status, canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canObserve: false, canReconcileDeletion: connectedEnabled(env) && deletion.status === 'delete-unknown' };
   let supported = false; try { deletionInventory(state.instance); supported = !!state.instance.connections?.cloudflare; } catch { /* 未支持的资源不能部分销毁。 */ }
   return { ...state, canRetire: connectedEnabled(env) && retirementSupported(state.instance) && ['succeeded', 'deployed-unverified'].includes(state.job?.status), canDelete: connectedEnabled(env) && supported && !state.instance.previewOf && (state.status === 'imported' || ['succeeded', 'deployed-unverified'].includes(state.job?.status)) };
 }
@@ -54,7 +55,9 @@ export async function serviceState(env, vault, owner, input) {
   const terminal = ['succeeded', 'deployed-unverified'].includes(record.job?.status), previewInstance = !!plan.previewOf;
   const previewDeleted = (plan.operation?.action === 'destroy-preview' || repairedCleanup(record.job?.request ?? {})) && record.job?.status === 'succeeded';
   if (previewDeleted) await vault.markPreviewDeleted(owner, input.instanceId);
-  return deletionState(env, vault, owner, { ...record, verification, canVerify: connectedEnabled(env) && !verification && canVerifyService(plan, record.job), instance: serviceSummary(latest.taskId, plan), history, configuration: plan.configuration, declaration: plan.application.declaration,
+  const instance = serviceSummary(latest.taskId, plan);
+  return deletionState(env, vault, owner, { ...record, verification, canVerify: connectedEnabled(env) && !verification && canVerifyService(plan, record.job), instance, history, configuration: plan.configuration, declaration: plan.application.declaration,
+    observation: lookup.observation, canObserve: connectedEnabled(env) && !lookup.observation && observationEligible(instance, bundle.job, verification),
     canUpdate: connectedEnabled(env) && terminal && !previewInstance,
     canRestart: connectedEnabled(env) && canRestartUpdate(plan, record.job) && record.attempts.length < 3,
     canRepair: connectedEnabled(env) && repairEnabled(env) && repairableJob(plan, bundle.job),

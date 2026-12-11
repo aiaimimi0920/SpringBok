@@ -3,6 +3,7 @@ import { resourceLabels } from './resource-model.mjs';
 import { importedDetails } from './service-import.js';
 import { resumePreparation, restartLabel } from './preparation-recovery.js';
 import { retireService } from './service-retirement.js';
+import { observeService } from './service-observation.js';
 
 export function createServiceList(page) {
   const { $, element, api, pool, request, notice, openDialog, openDeletePreview, openDeleteService } = page;
@@ -33,8 +34,9 @@ export function createServiceList(page) {
       const title = element('div', undefined, 'service-title'); title.append(element('h2', app?.name ?? '部署任务'), element('p', app?.repository ?? entry.taskId, 'muted'));
       if (instance?.previewOf) title.append(element('small', '预升级测试 · ' + instance.previewOf.environment));
       const version = element('div', undefined, 'service-version');
-      version.append(element('span', confirmed ? 'v' + confirmed.version : instance?.action === 'import' ? '版本未知' : app ? '目标 v' + app.version : '—'));
-      if (instance?.action === 'update' && !['succeeded', 'deployed-unverified'].includes(status)) version.append(element('small', ' → v' + app.version));
+      version.append(element('span', confirmed ? (state?.observation ? '上次确认 v' : 'v') + confirmed.version : instance?.action === 'import' ? '版本未知' : app ? '目标 v' + app.version : '—'));
+      if (state?.observation) version.append(element('small', '现场登记：目标 v' + state.observation.requestedVersion));
+      else if (instance?.action === 'update' && !['succeeded', 'deployed-unverified'].includes(status)) version.append(element('small', ' → v' + app.version));
       const target = element('div'); target.append(element('span', instance?.environment ?? '—'), element('small', page.connections.find(row => row.id === instance?.connections?.cloudflare.id)?.accountName ?? instance?.accountId ?? '—'));
       if (!instance?.previewOf && ['succeeded', 'deployed-unverified', 'imported'].includes(status)) {
         const liveUrl = (instance?.targets ?? []).find(t => t.kind === 'domain' && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/i.test(t.value))?.value;
@@ -46,7 +48,7 @@ export function createServiceList(page) {
       const label = instance?.action === 'destroy-preview' || state?.job?.request?.context?.cleanup ? ({ running: '正在清理', failed: '清理失败', unknown: '清理结果未确认' })[status] : null;
       const availability = status !== 'unavailable' && state?.verification?.status === 'succeeded' && !state?.deletion;
       const verifying = status !== 'unavailable' && ['dispatching','dispatched','running'].includes(state?.verification?.status);
-      const badge = element('span', availability ? '可用性已验证' : verifying ? '验证中' : label ?? statusText(status), 'service-status'); badge.dataset.tone = availability ? 'success' : statusTone(status);
+      const badge = element('span', state?.observation && status === 'unknown' ? '历史保全未确认' : availability ? '可用性已验证' : verifying ? '验证中' : label ?? statusText(status), 'service-status'); badge.dataset.tone = availability && !state?.observation ? 'success' : statusTone(status);
       const resource = element('div', resourceCountText(instance), 'service-bindings');
       if (instance?.connections) {
         const bound = boundResources(instance), values = bound.slice(0, 2).map(item => `${item.name} ${resourceMetrics(instance, item, usage)[0].text}`);
@@ -75,6 +77,10 @@ export function createServiceList(page) {
         if (state?.canRetire) {
           const retire = focusKey(element('button', '退役登记'), id + '/retire'); retire.type = 'button'; retire.disabled = !page.session;
           retire.addEventListener('click', () => { const version = page.generation; void retireService(state, retire, { request, refresh: refreshInstances, notice, current: () => current(version) && !!page.session }); }); actions.append(retire);
+        }
+        if (state?.canObserve) {
+          const observe = focusKey(element('button', '核对现场版本'), id + '/observe'); observe.type = 'button'; observe.disabled = !page.session;
+          observe.addEventListener('click', () => { const version = page.generation; void observeService(state, observe, { element, request, refresh: refreshInstances, current: () => current(version) && !!page.session }); }); actions.append(observe);
         }
         if (state?.canReconcileDeletion) {
           const check = focusKey(element('button', '核对删除结果'), id + '/delete-reconcile'); check.type = 'button'; check.disabled = !page.session || deletionChecks.has(id);
@@ -115,6 +121,12 @@ export function createServiceList(page) {
         const info = element('dl');
         for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
         detailPanel.append(info);
+        if (state?.observation) {
+          const observed = state.observation, proof = element('dl');
+          for (const [name, value] of [['现场核对时间', new Date(observed.observedAt).toLocaleString()], ['关联目标', `v${observed.requestedVersion} · ${observed.requestedSourceSha}`],
+            ...observed.components.map(row => [row.name, row.versionId]), ['历史数据保全', '未确认']]) proof.append(element('dt', name), element('dd', value));
+          detailPanel.append(proof);
+        }
         if(state?.verification){
           const verified=state.verification,proof=element('dl');
           for(const [name,value] of [['部署结果',statusText(status)],['可用性验证',verified.status==='succeeded'?'通过':statusText(verified.status)],['验证任务',verified.taskId],['验证提交时间',new Date(verified.createdAt).toLocaleString()]])proof.append(element('dt',name),element('dd',value));

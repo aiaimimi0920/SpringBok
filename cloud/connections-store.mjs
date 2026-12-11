@@ -21,8 +21,11 @@ import { adminProfiles, saveAdminProfile, reserveBootstrap, bootstrapCredential 
 import { cancellationIdentity, cancellationRecord, sameCancellation } from './deployment-cancellation.mjs';
 import { applicationSecretProfiles, saveApplicationSecrets, reserveApplicationSecrets, applicationCredential } from './application-secrets.mjs';
 import { retirementIndex, retirementRecord, retirementPlan, retireService, assertNotRetired } from './service-retirement.mjs';
+import { serviceObservation, observationPlan, recordObservation } from './service-observation.mjs';
 
 export class ConnectionVault extends DurableObject {
+  observationPlan(owner, input) { return observationPlan(this, owner, input); }
+  recordObservation(owner, input) { return recordObservation(this, owner, input); }
   retirementIndex(owner) { return retirementIndex(this, owner); }
   retirementRecord(owner, instanceId) { return retirementRecord(this, owner, instanceId); }
   retirementPlan(owner, input) { return retirementPlan(this, owner, input); }
@@ -271,7 +274,8 @@ export class ConnectionVault extends DurableObject {
       if(!isImported)connectedTaskId(instanceId);
       const imported=isImported?this.importedIndex(owner).find(row=>row.id===instanceId)??null:null;
       const entries=isImported?[]:serviceEntries(this.deploymentIndex(owner),instanceId);
-      return {imported,entries,retirement:retirementRecord(this,owner,instanceId),deletion:deletionRecord(this,owner,instanceId)};
+      return {imported,entries,retirement:retirementRecord(this,owner,instanceId),deletion:deletionRecord(this,owner,instanceId),
+        observation:serviceObservation(this,entries[0]?.taskId)};
     });
   }
   deploymentCancellation(owner,taskId){

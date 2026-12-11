@@ -42,6 +42,12 @@ Success 均不足以恢复。平台追加持久 `receiptRecovery` 观察，保�
 释放原 lane 并开放后续升级，真实应用 unknown/failed 不会被覆盖。API 返回
 `receiptRecovery.original` 和 `observedAt` 供核对历史；这不是独立健康 verify 晋级 UNKNOWN。
 
+对已取得应用 `unknown` 回执的同实例 Workers 更新，真人 owner 可在独立可用性验证通过后
+选择“核对现场版本”。平台核对指定账号、原 Worker 的全量活跃部署、部署时间窗口和原 D1/KV
+绑定，确认后在原任务旁追加 `observation`，保留关联目标、核对时刻和 Worker 版本 ID。
+目标 SHA 来自原请求，不是 Cloudflare 对活跃制品源码的证明。登记为一次观察，不是实时状态、
+历史数据保全或应用成功回执；不重发任何执行任务、不释放原占用、不开放下一次更新。
+
 ## 动作责任
 
 同一 owner 在同一云账号可同时执行最多 4 个独立的单账号 v2 Workers 任务。每项仍须独立审阅、确认并按自己的 `taskId` 查询；这是并行执行，不是批量授权或自动排队。仓库与环境的组合、Worker、域名及资源不能与其他实例冲突。一个任务成功只释放自己的执行名额，资源归属不随之释放；未知结果继续占用原名额。

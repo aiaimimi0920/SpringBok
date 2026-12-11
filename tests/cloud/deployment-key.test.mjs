@@ -155,7 +155,7 @@ test('deployment API allows only exact deployment routes and cannot mutate conne
     '/api/v1/enrollments', '/api/v1/nodes/test/heartbeat', '/api/v1/deployments/state', '/api/v1/connections/extra', '/api/v1/resources/extra',
     '/api/v1/deployments/services/extra', '/api/v1/deployments/plan/extra']) assert.equal((await call(path)).status, 403, path);
   for (const route of ['cancel-unstarted', 'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
-    'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'repair', 'new-route']) {
+    'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit', 'repair', 'new-route']) {
     assert.equal((await call('/api/v1/deployments/' + route, { body: {}, headers: { 'x-csrf-token': auth.csrf } })).status, 403, route);
   }
   for (const path of ['/api/v1/session', '/api/v1/connections', '/api/v1/resources', '/api/v1/deployments', '/api/v1/deployments/services']) {

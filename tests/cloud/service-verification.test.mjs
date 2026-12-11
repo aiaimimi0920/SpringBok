@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectedFixture } from './connected-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
+import { serviceFixture, updatedSha } from './service-fixture.mjs';
 
 test('independent exact-release verify preserves unknown receipt and claims, grants no deployment secrets, and survives restart',async()=>{
   const {f,state,api,preview,submit,machine,receipt,session}=await connectedFixture();
@@ -77,4 +78,77 @@ test('verification validates the current executor before reservation and keeps i
     const ready=(await api('service-state',{instanceId:plan.taskId,reconcile:true})).json();
     assert.equal(ready.verification.status,'succeeded');assert.deepEqual(ready.job,original.job);assert.equal(state.dispatches,2);
   }finally{await f.close();}
+});
+
+test('owner records current Workers separately from unknown update; stale evidence, forgery and competing confirmations fail closed', async () => {
+  const { f, github, service, input, state, submit, machine, receipt, session, auth, resource } = await serviceFixture();
+  try {
+    const draft = { ...input, github, repository: 'owner/repo' };
+    const first = (await service('plan', draft)).json(); assert.equal((await submit(first)).status, 200);
+    receipt(await (await machine()).json()); await service('service-state', { instanceId: first.taskId, reconcile: true });
+    const update = { ...draft, sourceSha: updatedSha, instance: { id: first.taskId, previousTaskId: first.taskId } };
+    const next = (await service('plan', update)).json(); assert.equal((await submit(next)).status, 200);
+    const ns = await f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+    const job = await ns.get(ns.idFromName('connected/v1/' + next.taskId)).inspect(auth.ownerId);
+    const deploymentId = '00000000-0000-0000-0000-000000000001', versionId = '00000000-0000-0000-0000-000000000002';
+    const deployedAt = new Date(job.submittedAt).toISOString();
+    receipt(await (await machine()).json(), 'unknown', { errorCode: 'NACCOUNT_PRESERVATION_FAILED' });
+    const query = { instanceId: first.taskId, reconcile: true };
+    const original = (await service('service-state', query)).json();
+    const body = { instanceId: first.taskId, previousTaskId: next.taskId };
+    assert.equal((await service('observe-plan', body)).status, 409);
+    state.runStatus = 'in_progress';
+    assert.equal((await service('verify', body)).status, 200);
+    receipt(await (await machine()).json());
+    const ready = (await service('service-state', query)).json();
+    assert.equal(ready.verification.status, 'succeeded'); assert.equal(ready.canObserve, true); assert.equal(ready.observation, null);
+    assert.equal((await f.call('/api/admin/deployments/observe-plan', { token: session.token, body })).status, 403);
+    assert.equal((await service('observe-plan', { ...body, previousTaskId: first.taskId })).status, 409);
+    assert.equal((await service('observe-plan', { ...body, instanceId: next.taskId })).status, 409);
+    const foreignToken = f.jwt({ sub: 'foreign' });
+    const foreign = (await f.call('/api/admin/state', { token: foreignToken })).json();
+    assert.equal((await f.call('/api/admin/deployments/observe-plan', { token: foreignToken, headers: { 'x-csrf-token': foreign.csrf }, body })).status, 409);
+    const previous = state.provider;
+    state.resources = null;
+    const calls = [];
+    let live = versionId, binding = resource.remoteId, percent = 100, created = deployedAt;
+    state.provider = (request, context) => {
+      const match = /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/a{32}\/workers\/scripts\/test-worker\/(settings|deployments)$/.exec(request.url);
+      if (!match) return previous(request, context);
+      calls.push(request.method); assert.equal(request.headers.get('authorization'), 'Bearer ' + fakeToken);
+      const result = match[1] === 'settings'
+        ? { bindings: [{ name: 'DB', type: 'd1', id: binding }, { name: 'VALUE', type: 'plain_text', text: 'do-not-record' }] }
+        : { deployments: [{ id: deploymentId, created_on: created, versions: [{ percentage: percent, version_id: live }] }] };
+      return Response.json({ success: true, result });
+    };
+    for (const [field, mutate, restore] of [
+      ['partial traffic', () => { percent = 99; }, () => { percent = 100; }],
+      ['wrong database', () => { binding = versionId; }, () => { binding = resource.remoteId; }],
+      ['outside update window', () => { created = new Date(job.submittedAt - 60_000).toISOString(); }, () => { created = deployedAt; }],
+    ]) { mutate(); assert.equal((await service('observe-plan', body)).status, 409, field); restore(); }
+    const preview = async () => {
+      const response = await service('observe-plan', body); assert.equal(response.status, 200, response.text); return response.json();
+    };
+    const review = await preview(), competing = await preview();
+    assert.equal(review.plan.requestedSourceSha, updatedSha);
+    assert.equal(review.plan.requestedVersion, '2.0.0');
+    assert.deepEqual(review.plan.components.map(row => row.versionId), [versionId]);
+    assert.ok(!JSON.stringify(review).includes('do-not-record'));
+    assert.equal((await service('observe-submit', { ...review, plan: { ...review.plan, requestedSourceSha: 'e'.repeat(40) } })).status, 409);
+    live = deploymentId;
+    assert.equal((await service('observe-submit', review)).status, 409);
+    live = versionId;
+    assert.equal((await service('service-state', query)).json().observation, null);
+    const results = await Promise.all([service('observe-submit', review), service('observe-submit', review), service('observe-submit', competing)]);
+    assert.ok([200, 409].includes(results[0].status) && results[0].status === results[1].status && results[0].status !== results[2].status);
+    const accepted = results[0].status === 200 ? results[0].json() : results[2].json();
+    assert.equal(accepted.status, 'runtime-observed'); assert.equal(accepted.preservation, 'unknown');
+    await f.restart();
+    const saved = (await service('service-state', { ...query, reconcile: false })).json();
+    assert.deepEqual(saved.observation, accepted); assert.deepEqual(saved.job, original.job);
+    assert.deepEqual((await service('state', { taskId: next.taskId })).json().job, original.job);
+    assert.equal(saved.canUpdate, false); assert.equal(saved.canDelete, false); assert.equal(saved.canObserve, false);
+    assert.equal((await service('plan', { ...update, instance: { ...update.instance, previousTaskId: next.taskId } })).status, 409);
+    assert.equal(state.dispatches, 3); assert.ok(calls.length > 0 && calls.every(method => method === 'GET'));
+  } finally { await f.close(); }
 });

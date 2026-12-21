@@ -6,7 +6,7 @@ import { sbaDigest, sbaPolicy } from './sba-control.mjs';
 const prefix = '/api/v1';
 const maximumLifetime = 90 * 86400000;
 const getRoutes = new Set(['/session', '/connections', '/resources', '/deployments', '/deployments/services']);
-const postRoutes = new Set(['catalog', 'versions', 'application', 'plan', 'submit', 'state', 'reconcile', 'service-state', 'verify'].map(route => '/deployments/' + route));
+const postRoutes = new Set(['catalog', 'versions', 'application', 'plan', 'submit', 'state', 'reconcile', 'service-state', 'verify', 'restart-plan', 'restart-submit'].map(route => '/deployments/' + route));
 const reply = (value, status = 200) => Response.json(value, { status, headers: {
   'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
 } });

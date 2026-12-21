@@ -16,6 +16,7 @@ export async function restartUpdateRequest(env, vault, session, action, input) {
   const index = await vault.deploymentIndex(session.actor), entry = index.find(row => row.taskId === input.taskId);
   requireSba(entry && index.find(row => row.service?.id === entry.service?.id)?.taskId === input.taskId);
   const stub = connectedStub(env, input.taskId), { plan } = await stub.bootstrap(session.actor), job = await stub.inspect(session.actor);
+  if (session.apiKey) requireSba(['deploy', 'update'].includes(plan.operation?.action ?? 'deploy'));
   requireSba(canRestartUpdate(plan, job) && job.permitId === null);
   requireSba((await stub.unstartedAttempts(session.actor)).length < 3);
   const executor = createGithubExecutor(plan.policy.github, { token: env.SBA_GITHUB_TOKEN });

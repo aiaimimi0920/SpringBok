@@ -6,6 +6,7 @@ import { serviceFixture, updatedSha } from './service-fixture.mjs';
 import { policy, sourceSha } from './sba-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 import { domainMigrationCase } from './domain-migration-suite.mjs';
+import { configurePreviewFixture } from './preview-fixture.mjs';
 
 const apiOrigin = 'https://deployment-api.example.invalid';
 const rawKey = 'sbk_' + 'b'.repeat(64);
@@ -154,7 +155,7 @@ test('deployment API allows only exact deployment routes and cannot mutate conne
   for (const path of ['/api/v1', '/api/v1/', '/api/v1/state', '/api/v1/sba/session', '/api/v1/sba/state', '/api/v1/servers',
     '/api/v1/enrollments', '/api/v1/nodes/test/heartbeat', '/api/v1/deployments/state', '/api/v1/connections/extra', '/api/v1/resources/extra',
     '/api/v1/deployments/services/extra', '/api/v1/deployments/plan/extra']) assert.equal((await call(path)).status, 403, path);
-  for (const route of ['cancel-unstarted', 'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
+  for (const route of ['cancel-unstarted', 'resume-plan', 'resume-submit', 'import-preview', 'import-submit',
     'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit', 'repair', 'new-route']) {
     assert.equal((await call('/api/v1/deployments/' + route, { body: {}, headers: { 'x-csrf-token': auth.csrf } })).status, 403, route);
   }
@@ -285,4 +286,93 @@ test('deployment API permanent key discovery, deploy, update and verification pr
     assert.ok(!response.text.includes(rawKey));
     assert.ok(!response.text.includes(fakeToken));
   }
+});
+
+test('deployment API key can restart unstarted deploy/update runs before permit consumption while rejecting executed or preview tasks', async t => {
+  const fixture = configurePreviewFixture(await apiFixture(t, { permanent: true }));
+  const { f, session, post, input, github, state, machine, complete, token, service, submit } = fixture;
+  const auth = await session();
+  const first = (await post('plan', { ...input, github, repository: 'owner/repo' }, auth.csrf)).json();
+  assert.equal((await post('submit', submitBody(first), auth.csrf)).status, 200);
+  complete(await (await machine()).json());
+  await post('service-state', { instanceId: first.taskId, reconcile: true }, auth.csrf);
+
+  const next = (await post('plan', { ...input, github, repository: 'owner/repo', sourceSha: updatedSha,
+    instance: { id: first.taskId, previousTaskId: first.taskId } }, auth.csrf)).json();
+  assert.equal((await post('submit', submitBody(next), auth.csrf)).status, 200);
+
+  const original = state.provider;
+  state.failRun = true;
+  state.provider = async (request, context) => {
+    const url = request.url;
+    const runMatch = url.match(/\/actions\/runs\/(\d+)(\/artifacts\?per_page=100)?$/);
+    if (runMatch && runMatch[1] !== '456') {
+      const runId = Number(runMatch[1]);
+      if (runMatch[2]) {
+        const res = await original(new Request(url.replace(`/runs/${runId}/`, '/runs/456/'), request), context);
+        const body = await res.json();
+        body.artifacts = body.artifacts.map(a => ({ ...a, workflow_run: { ...a.workflow_run, id: runId } }));
+        return Response.json(body);
+      }
+      const response = await original(new Request(url.replace(`/runs/${runId}`, '/runs/456'), request), context);
+      const value = await response.json();
+      const status = state.failRun ? 'completed' : state.runStatus;
+      const conclusion = state.failRun ? 'failure' : (state.runStatus === 'completed' ? 'success' : null);
+      return Response.json({ ...value, id: runId, status, conclusion });
+    }
+    const response = await original(request, context);
+    if (url.endsWith('/actions/runs/456') && state.failRun) return Response.json({ ...await response.json(), status: 'completed', conclusion: 'failure' });
+    if (url.endsWith('/dispatches')) {
+      const id = state.nextRunId = (state.nextRunId ?? 788) + 1;
+      return Response.json({ ...await response.json(), workflow_run_id: id,
+        run_url: 'https://api.github.com/repos/owner/executor/actions/runs/' + id,
+        html_url: 'https://github.com/owner/executor/actions/runs/' + id });
+    }
+    return response;
+  };
+
+  // Already-executed task cannot be restarted via deployment API key
+  assert.equal((await post('restart-plan', { taskId: first.taskId }, auth.csrf)).status, 409);
+
+  // Unstarted update task can be planned and restarted once via deployment API key
+  const restartPlan = await post('restart-plan', { taskId: next.taskId }, auth.csrf);
+  assert.equal(restartPlan.status, 200, restartPlan.text);
+  const { instance: _inst, ...restartBody } = restartPlan.json();
+  assert.equal((await post('restart-submit', restartPlan.json(), auth.csrf)).status, 409, 'instance field is not part of restart-submit');
+  const restarted = await post('restart-submit', restartBody, auth.csrf);
+  assert.equal(restarted.status, 200, restarted.text);
+  assert.equal(restarted.json().job.runId, 789);
+  assert.equal(state.dispatches, 3);
+
+  // Old run is permanently fenced, new run succeeds, and after permit consumption restart is rejected
+  assert.equal((await machine()).status, 403);
+  state.failRun = false;
+  const permitResp = await machine('permit', { headers: { authorization: `Bearer ${token({ run_id: '789' })}`, 'content-type': 'application/json' } });
+  assert.equal(permitResp.status, 200);
+  assert.equal((await post('restart-plan', { taskId: next.taskId }, auth.csrf)).status, 409);
+  const permit = await permitResp.json();
+  const { zip } = await import('../sba-zip-fixture.mjs');
+  state.archive = zip({
+    schemaVersion: 1, runId: 789, runAttempt: 1, executorSha: state.executorSha,
+    requestDigest: state.digest, permitId: permit.permitId,
+    result: {
+      schemaVersion: state.request.schemaVersion, taskId: state.request.taskId, action: state.request.action,
+      sourceSha: state.request.sourceSha, applicationVersion: state.request.applicationVersion,
+      status: 'succeeded', checks: [{ id: 'backup-created', passed: true }, { id: 'data-preserved', passed: true }],
+    },
+  });
+  state.runStatus = 'completed';
+  const settled = (await post('service-state', { instanceId: first.taskId, reconcile: true }, auth.csrf)).json();
+  assert.equal(settled.job.status, 'succeeded');
+
+  // Preview tasks created via human admin remain rejected on deployment API key restart
+  state.updateVersion = '3.0.0';
+  const previewPlan = await service('plan', { action: 'rehearse', instanceId: first.taskId, previousTaskId: next.taskId,
+    sourceSha: '5'.repeat(40), environment: 'test-123456789abc' });
+  assert.equal(previewPlan.status, 200, previewPlan.text);
+  const preview = previewPlan.json();
+  assert.equal((await submit(preview)).status, 200);
+  state.failRun = true;
+  assert.equal((await post('restart-plan', { taskId: preview.taskId }, auth.csrf)).status, 409);
+  await f.restart();
 });

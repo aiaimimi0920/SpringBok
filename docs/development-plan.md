@@ -6,6 +6,8 @@
 
 ## 当前任务
 
+**API-03：部署 API key 的未启动任务受控恢复；负责人：本轮 AI。** 为独立 `/api/v1` API key 开放 `POST /api/v1/deployments/restart-plan` 与 `POST /api/v1/deployments/restart-submit`，严格限定原 owner 的 `deploy` / `update` 任务且未消费一次性许可（`permitId === null`、零秘密交付、GitHub 首次 run 终态失败、最多 3 次、旧 `runId` 永久隔离、保留原账号执行 lane），继续拒绝 `preview` / `destroy-preview` / `repair` 与已领取许可的任务；同步更新 `ai-docs/api.md` 共享参考与 workerd 合同测试。
+
 **SV-OBS-01：未知升级的现场状态登记；负责人：本轮 Codex。** 只对账原单账号 Workers 实例的活跃版本和 D1/KV 绑定；原回执、数据保全状态、资源锁与升级资格不变。不重新发布应用。
 本地 55 项相关合同测试、Chrome 管理页登记流程和双入口文档检查已通过；控制面发布及真实实例登记尚未执行。
 

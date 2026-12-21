@@ -2,7 +2,7 @@
 
 此入口供受控脚本或服务端调用 SpringBok；浏览器仍使用管理站的 Cloudflare Access。
 API key 可以在已配置的连接、资源与秘密 profile 上计划和提交首次部署、同实例更新，
-查询任务并触发独立验证。它不提供连接或凭据配置、隔离预升级、删除、修复、导入、现场版本登记与恢复。
+查询任务、对未领取执行许可且终态失败的 `deploy` / `update` 任务发起受控重新派发，并触发独立验证。它不提供连接或凭据配置、隔离预升级、删除、修复、导入、现场版本登记与已执行任务恢复。
 源码实现和本地合成验证不代表线上已启用，也不代表具体应用已完成真实部署验收。
 
 ## 管理员配置
@@ -84,6 +84,8 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 | POST /api/v1/deployments/reconcile | `{taskId}`；核对原派发与认证回执，不重派发 |
 | POST /api/v1/deployments/service-state | `{instanceId, reconcile}`，reconcile 为布尔值 |
 | POST /api/v1/deployments/verify | `{instanceId, previousTaskId}`，previousTaskId 为所选当前部署 head |
+| POST /api/v1/deployments/restart-plan | `{taskId}`；仅限未领取执行许可（`permitId === null`）且首次 run 终态失败的 `deploy` / `update` 任务 |
+| POST /api/v1/deployments/restart-submit | 仅 `{taskId, runId, digest, expiresAt, confirmation}`；复用原不可变任务与原账号执行 lane（最多 3 次） |
 
 其他路径、方法及动作拒绝；不能把 `/api/admin` 的其他能力替换前缀后使用。
 缺失或错误 key 返回 401；禁用配置、来源或路由越权返回 403；不满足计划、状态或
@@ -115,8 +117,13 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 
 同实例更新在部署草稿增加 `instance: {id, previousTaskId}`，锁定原连接、仓库、资源与
 配置；应用 ID 相同，新版本严格递增且 SHA 不同。update 仍须备份并通过
-`backup-created`、`data-preserved` 检查。UNKNOWN、准备失败、冲突与修复走现有管理流程，
-此 key 不授予绕过锁或恢复权限。应用字段与执行结果见 [部署声明](deployment.md)和
+`backup-created`、`data-preserved` 检查。若 `deploy` 或 `update` 任务因执行器排队超时或
+未启动失败而始终未消费一次性执行许可（`permitId === null` 且零秘密交付），在原 GitHub
+Run 进入终态失败（`failure` / `cancelled` / `timed_out`）后，可经 `restart-plan` 取得
+两分钟签名确认并调用 `restart-submit`（不回传 `instance` 字段）为同一不可变任务重新派发
+（最多 3 次，旧 `runId` 永久隔离）。已领取许可或已产出结果的 UNKNOWN、准备失败、冲突与
+`preview` / `destroy-preview` / `repair` 恢复仍走管理站流程，此 key 不授予绕过锁或应用
+修复权限。应用字段与执行结果见 [部署声明](deployment.md)和
 [请求与生命周期](lifecycle.md)。
 
 ### 同实例域名迁移

@@ -189,14 +189,7 @@ export class SbaDeployment extends DurableObject {
       const nextPolicyDigest = await sbaDigest(nextPolicy), record = { job, policy, proof, nextPolicyDigest, previousDigest: historyHead };
       const recordDigest = await sbaDigest(record);
       // 同一 SQLite 事务保留原始任务和 policy，再撤销旧授权；绝不删除历史或复用旧 task ID。
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sba_unstarted_history (sequence INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, record TEXT NOT NULL, digest TEXT NOT NULL)');
-        this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sba_recovery_meta (id INTEGER PRIMARY KEY CHECK(id=1), history_count INTEGER NOT NULL, head_digest TEXT NOT NULL)');
-        this.ctx.storage.sql.exec('INSERT INTO sba_unstarted_history (task_id,actor,record,digest) VALUES(?,?,?,?)', taskId, actor, JSON.stringify(record), recordDigest);
-        this.ctx.storage.sql.exec('INSERT INTO sba_recovery_meta VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET history_count=excluded.history_count,head_digest=excluded.head_digest', history.length + 1, recordDigest);
-        this.ctx.storage.sql.exec('UPDATE sba_deployment SET state=? WHERE id=1', 'null');
-        this.ctx.storage.sql.exec('UPDATE sba_meta SET version=2,policy_digest=? WHERE id=1', nextPolicyDigest);
-      });
+      this.#archiveRecovery(actor, taskId, record, recordDigest, history.length);
       // 旧配置从此失败关闭；发布精确 nextPolicy 后才允许新任务，不在此 dispatch。
       return { policyTransitionPending: true, nextPolicyDigest, archivedTaskId: taskId, outcome: 'not-executed' };
     });
@@ -215,15 +208,19 @@ export class SbaDeployment extends DurableObject {
       const nextPolicyDigest = await sbaDigest(nextPolicy), record = { job, policy, proof, nextPolicyDigest, previousDigest: historyHead,
         approval: a, outcome: 'operator-authorized-retry' }, recordDigest = await sbaDigest(record);
       // 这是显式的新尝试批准，不是“未执行”的证明；保留许可、原 unknown 结果及批准证据。
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sba_unstarted_history (sequence INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, record TEXT NOT NULL, digest TEXT NOT NULL)');
-        this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sba_recovery_meta (id INTEGER PRIMARY KEY CHECK(id=1), history_count INTEGER NOT NULL, head_digest TEXT NOT NULL)');
-        this.ctx.storage.sql.exec('INSERT INTO sba_unstarted_history (task_id,actor,record,digest) VALUES(?,?,?,?)', taskId, actor, JSON.stringify(record), recordDigest);
-        this.ctx.storage.sql.exec('INSERT INTO sba_recovery_meta VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET history_count=excluded.history_count,head_digest=excluded.head_digest', history.length + 1, recordDigest);
-        this.ctx.storage.sql.exec('UPDATE sba_deployment SET state=? WHERE id=1', 'null');
-        this.ctx.storage.sql.exec('UPDATE sba_meta SET version=2,policy_digest=? WHERE id=1', nextPolicyDigest);
-      });
+      this.#archiveRecovery(actor, taskId, record, recordDigest, history.length);
       return { policyTransitionPending: true, nextPolicyDigest, archivedTaskId: taskId, outcome: record.outcome };
+    });
+  }
+  #archiveRecovery(actor, taskId, record, recordDigest, historyCount) {
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec('CREATE TABLE IF NOT EXISTS sba_unstarted_history (sequence INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, record TEXT NOT NULL, digest TEXT NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS sba_recovery_meta (id INTEGER PRIMARY KEY CHECK(id=1), history_count INTEGER NOT NULL, head_digest TEXT NOT NULL)');
+      sql.exec('INSERT INTO sba_unstarted_history (task_id,actor,record,digest) VALUES(?,?,?,?)', taskId, actor, JSON.stringify(record), recordDigest);
+      sql.exec('INSERT INTO sba_recovery_meta VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET history_count=excluded.history_count,head_digest=excluded.head_digest', historyCount + 1, recordDigest);
+      sql.exec('UPDATE sba_deployment SET state=? WHERE id=1', 'null');
+      sql.exec('UPDATE sba_meta SET version=2,policy_digest=? WHERE id=1', record.nextPolicyDigest);
     });
   }
   attachRun(actor, taskId, outcome, observedSubmission = null) {

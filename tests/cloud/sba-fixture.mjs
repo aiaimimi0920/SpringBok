@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { adminFixture, origin } from './admin-fixture.mjs';
-import { sbaDigest } from '../../cloud/sba-control.mjs';
-import { zip } from '../sba-zip-fixture.mjs';
+import { adminFixture } from './admin-fixture.mjs';
 import { sourceWant, SOURCE_CONTENT_TYPE } from '../../src/sba/source.mjs';
 const sha = 'a'.repeat(40), sourceSha = 'b'.repeat(40);
 const policy = { github: { repository: 'owner/executor', repositoryId: 123, applicationRepository: 'owner/application', workflowId: 99,

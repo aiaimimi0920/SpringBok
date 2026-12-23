@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serviceBrowser, ready, configureService, reviewService } from './service-fixture.mjs';
 import { updatedSha } from '../cloud/service-fixture.mjs';
-const suite = await serviceBrowser(), { page, f, input, resource, state, machine, receipt, errors, requests, auth } = suite;
+const suite = await serviceBrowser(), { page, input, resource, state, machine, receipt, errors, requests, auth } = suite;
 const directory = process.env.UI_EVIDENCE_DIR ?? 'test-results'; await mkdir(directory, { recursive: true });
 try {
   for (const path of ['/deploy', '/deploy.html']) {

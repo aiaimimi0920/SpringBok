@@ -2,7 +2,7 @@ import { isUuid } from './catalog-contract.mjs';
 import { nodeMailboxName } from './node-protocol.mjs';
 import { authorizedTelemetry, telemetryName, telemetryInput, telemetrySnapshot } from './telemetry-contract.mjs';
 
-const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+import { reply } from './api-response.mjs';
 export const telemetryEnabled = env => env.ENABLE_NODE_MAILBOX === 'yes' && env.ENABLE_NODE_CREDENTIALS === 'yes' && env.ENABLE_NODE_TELEMETRY === 'yes' && !!env.NODES && !!env.TELEMETRY;
 const nodeFor = (env, context) => env.NODES.get(env.NODES.idFromName(nodeMailboxName(context)));
 const telemetryFor = (env, context) => env.TELEMETRY.get(env.TELEMETRY.idFromName(telemetryName(context)));

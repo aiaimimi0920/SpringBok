@@ -45,7 +45,6 @@ test('authenticated late receipt resolves observation without rewriting deadline
   try {
     const first=(await service('plan',{...input,github,repository:'owner/repo'})).json();
     await submit(first);const permit=await(await machine()).json();
-    const owner=(await f.call('/api/admin/state')).json().ownerId;
     const ns=await f.mf.getDurableObjectNamespace('CONNECTED_TASKS'),stub=ns.get(ns.idFromName('connected/v1/'+first.taskId));
     await stub.expireResult();
     const body={instanceId:first.taskId,reconcile:false};

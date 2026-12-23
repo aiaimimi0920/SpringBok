@@ -5,7 +5,7 @@ import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs
 import { verifyConnection } from './connections-provider.mjs';
 import { resourceInput, discoverResources } from './resources.mjs';
 import { resourceCapacity } from './resource-capacity.mjs';
-import { deploymentInput, deploymentDeclaration, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
+import { deploymentInput, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
 import { serviceSummary, serviceEntries, serviceId, updateOperation } from './service-instance.mjs';

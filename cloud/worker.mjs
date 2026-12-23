@@ -12,6 +12,7 @@ import { nodeCredentialRequest } from './credential-api.mjs';
 import { nodeChannelRequest } from './node-channel-api.mjs';
 import { nodeHeartbeatRequest } from './heartbeat-api.mjs';
 import { nodeTelemetryRequest } from './telemetry-api.mjs';
+import { TELEMETRY_MAX_BYTES } from './telemetry-contract.mjs';
 export { OwnerCatalog } from './catalog-store.mjs';
 export { NodeMailbox } from './node-mailbox.mjs';
 export { NodeTelemetry } from './telemetry-store.mjs';
@@ -47,7 +48,7 @@ export default {
     if (new URL(request.url).pathname.startsWith('/node/v2/identity/')) return nodeCredentialRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/channel/')) return nodeChannelRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/heartbeat/')) return nodeHeartbeatRequest(request, env, body);
-    if (new URL(request.url).pathname.startsWith('/node/v2/telemetry/')) return nodeTelemetryRequest(request, env, request => body(request, 8192));
+    if (new URL(request.url).pathname.startsWith('/node/v2/telemetry/')) return nodeTelemetryRequest(request, env, request => body(request, TELEMETRY_MAX_BYTES));
     const admin = env.ENABLE_ADMIN === 'yes';
     if (admin && !new URL(request.url).pathname.startsWith('/node/')) return adminRequest(request, env, body);
     if (env.ENABLE_PROTOCOL_TEST !== 'yes' || !validToken(env.NODE_TOKEN) || (!admin && (!validToken(env.CONTROL_TOKEN) || env.CONTROL_TOKEN === env.NODE_TOKEN))) return json({ error: 'protocol test disabled' }, 503);

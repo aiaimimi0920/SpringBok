@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { catalog, NAME, VOLUME } from '../src/fixture-node/catalog.mjs';
-import { openFixtureExecutor, containerEvidence } from '../src/fixture-node/executor.mjs';
+import { openFixtureExecutor } from '../src/fixture-node/executor.mjs';
 import { fixtureEvidence } from '../cloud/fixture-contract.mjs';
 import { transition } from '../cloud/protocol.mjs';
 import { fixtureTransport } from '../src/fixture-node/transport.mjs';

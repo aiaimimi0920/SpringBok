@@ -12,9 +12,7 @@ const routes = {
     '/enrollments/reconcile', '/sba/preview', '/sba/submit', '/sba/reconcile',
     ...deploymentActions.map(action => '/deployments/' + action)],
 };
-const reply = (value, status = 200) => Response.json(value, { status, headers: {
-  'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-} });
+import { reply } from './api-response.mjs';
 
 function allowed(method, route) {
   if (method === 'POST') return routes.POST.includes(route);

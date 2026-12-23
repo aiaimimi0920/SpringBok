@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { validateManifest, validateRequest, validateResult } from '../src/sba/contract.mjs';
 import { executeCheckout } from '../src/sba/runner.mjs';
 import { previewManifest, previewRequest, previewResult } from './sba-preview-fixture.mjs';

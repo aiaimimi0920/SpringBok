@@ -107,7 +107,7 @@ try {
   assert.equal(await group('d1').evaluate(element => element.open), false);
   assert.equal(await stats(group('d1')).isVisible(), true, 'Closing the branch must not close its statistics');
   await open(group('d1'));
-  const usageRead = holdRequest((request, body) => body?.action === 'usage' && body.kind === 'd1');
+  const usageRead = holdRequest((_request, body) => body?.action === 'usage' && body.kind === 'd1');
   await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))); await usageRead.observed;
   await statsToggle(group('d1')).focus(); usageRead.release(); await ready();
   assert.equal(await statsToggle(group('d1')).evaluate(element => element === document.activeElement), true, 'Asynchronous updates restore the independent statistics trigger');

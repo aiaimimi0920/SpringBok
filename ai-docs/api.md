@@ -1,6 +1,6 @@
 # 使用 API key 部署
 
-本页仅说明 `sbk_` 部署 key。管理站等效操作见 [管理 API](management-api.md)，需要单独的短期授权，既有 key 不升级。
+本页仅说明 `sbk_` 部署 key。管理站等效操作见 [管理 API](management-api.md)，需要独立的永久或限时授权，既有 key 不升级。
 
 此入口供受控脚本或服务端调用 SpringBok；浏览器仍使用管理站的 Cloudflare Access。
 API key 可以在已配置的连接、资源与秘密 profile 上计划和提交首次部署、同实例更新，

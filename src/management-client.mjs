@@ -30,7 +30,7 @@ export async function openManagementClient({ origin, apiKey, ownerId }, { fetchI
   }
   const { csrf, authentication, adminOrigin, routes, ownerId: actor } = await send('/session');
   if (actor !== ownerId || !hex(csrf) || authentication?.type !== 'management-api-key' ||
-      !Number.isSafeInteger(authentication.expiresAt) || authentication.expiresAt <= Date.now() ||
+      (authentication.expiresAt !== null && (!Number.isSafeInteger(authentication.expiresAt) || authentication.expiresAt <= Date.now())) ||
       !httpsOrigin(adminOrigin) || adminOrigin === origin) throw new Error('invalid management session');
   return {
     ownerId, adminOrigin, routes, expiresAt: authentication.expiresAt,

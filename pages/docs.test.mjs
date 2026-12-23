@@ -77,7 +77,7 @@ test('both audiences share references and tested examples', async () => {
   const site = await json('pages/site.json');
   for (const id of ['api','management-api','files','manifest','deployment','cloud-suite','lifecycle','validation']) assert.equal(site.pages.find(p=>p.id===id).source,`ai-docs/${id}.md`);
   const management = await readFile(resolve(root, 'ai-docs/management-api.md'), 'utf8');
-  for (const text of ['SBA_MANAGEMENT_API', 'proofKey', '24 小时', 'sbm_', 'openManagementClient', '/api/v1/admin/session',
+  for (const text of ['SBA_MANAGEMENT_API', 'proofKey', '"expiresAt": null', '永久授权', '24 小时', 'sbm_', 'openManagementClient', '/api/v1/admin/session',
     'acceptUnverifiedReferences', 'prepareEnrollment', 'delete-reconcile', '不代表线上已启用']) assert.ok(management.includes(text), text);
   const api = await readFile(resolve(root, 'ai-docs/api.md'), 'utf8');
   for (const text of ['SBA_API_ORIGIN', 'SBA_DEPLOYMENT_API', 'ownerActor', 'keySha256', 'issuedAt', 'expiresAt: null', '永久 key', '交给其他 AI', 'executionEnabled', '/api/v1/session', 'x-csrf-token', '不代表线上已启用']) assert.ok(api.includes(text), text);

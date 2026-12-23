@@ -49,7 +49,7 @@ async function fixture(t, factory = adminFixture, flags = {}) {
   return { ...result, f, grant, call, ok, getSession: session };
 }
 
-test('management grants are explicit, finite, independently revocable and cannot share browser, runner or deployment identities', async t => {
+test('management grants are explicit, independently revocable and cannot share browser, runner or deployment identities', async t => {
   const { f, grant, call, getSession } = await fixture(t, serviceFixture);
   const auth = await getSession();
   assert.deepEqual(auth.authentication, { type: 'management-api-key', expiresAt: grant.expiresAt });
@@ -71,7 +71,8 @@ test('management grants are explicit, finite, independently revocable and cannot
   for (const csrf of ['', old.value.csrf, (await f.call('/api/admin/state')).json().csrf]) {
     assert.equal((await call('/resources', {}, { headers: { 'x-csrf-token': csrf } })).status, 403);
   }
-  for (const value of [null, { ...grant, expiresAt: null }, { ...grant, issuedAt: Date.now() + 60000 },
+  for (const value of [null, { ...grant, expiresAt: undefined }, { ...grant, expiresAt: 'null' }, { ...grant, expiresAt: 0 },
+    { ...grant, issuedAt: Date.now() + 60000 }, { ...grant, expiresAt: null, issuedAt: Date.now() + 60000 },
     { ...grant, expiresAt: grant.issuedAt }, { ...grant, expiresAt: grant.issuedAt + 86400001 },
     { ...grant, proofKey: grant.keySha256 }, { ...grant, proofKey: undefined }, { ...grant, ownerActor: 'bad' }, { ...grant, extra: 1 }]) {
     f.bindings.SBA_MANAGEMENT_API = JSON.stringify(value); await f.restart();
@@ -87,6 +88,36 @@ test('management grants are explicit, finite, independently revocable and cannot
   f.bindings.SBA_API_ORIGIN = origin; delete f.bindings.SBA_MANAGEMENT_API; await f.restart();
   assert.equal((await call('/session')).status, 403);
   assert.equal((await call('/session', undefined, { key: limited, prefix: '/api/v1' })).status, 200);
+});
+
+test('permanent management grants outlive 24 hours, invalidate prior approvals and remain revocable', async t => {
+  const { f, grant, getSession, call, ok, input, state, github } = await fixture(t, serviceFixture);
+  const prior = await getSession();
+  const { executionEnabled, ...plan } = await ok('/deployments/plan', input);
+  assert.equal(executionEnabled, true);
+  const permanent = { ...grant, expiresAt: null };
+  f.bindings.SBA_MANAGEMENT_API = JSON.stringify(permanent); await f.restart();
+  assert.equal((await call('/connections', {})).status, 403);
+  const auth = await getSession();
+  assert.deepEqual(auth.authentication, { type: 'management-api-key', expiresAt: null });
+  assert.notEqual(auth.csrf, prior.csrf);
+  assert.equal((await call('/deployments/submit', plan)).status, 409);
+  assert.equal(state.dispatches, 0);
+
+  const yearOld = { ...permanent, issuedAt: Date.now() - 365 * 86400000 };
+  f.bindings.SBA_MANAGEMENT_API = JSON.stringify(yearOld); await f.restart();
+  const config = { origin, apiKey: key, ownerId: ownerActor };
+  const client = await openManagementClient(config, { fetchImpl: (url, options) => f.mf.dispatchFetch(url, options) });
+  assert.equal(client.expiresAt, null);
+  await f.restart();
+  const verified = await client.post('/connections', { action: 'verify', ...github });
+  assert.equal(verified.connection.id, github.id);
+  f.bindings.SBA_MANAGEMENT_API = JSON.stringify({ ...yearOld, keySha256: hash('sbm_' + random()) }); await f.restart();
+  await assert.rejects(client.get('/state'), { status: 401, code: 'management-api-unauthorized' });
+  for (const expiresAt of [undefined, 'null', 0, Date.now() - 1000]) {
+    const fetchImpl = async () => Response.json({ ...auth, authentication: { ...auth.authentication, expiresAt } });
+    await assert.rejects(openManagementClient(config, { fetchImpl }), /invalid management session/);
+  }
 });
 
 test('management route inventory reaches the exact UI handlers, including all signed lifecycle actions', async t => {
@@ -131,6 +162,7 @@ test('management catalog and client-generated enrollment work without enabling S
   };
   await assert.rejects(openManagementClient({ ...config, ownerId: random() }, { fetchImpl }), /invalid management session/);
   const client = await openManagementClient(config, { fetchImpl });
+  assert.equal(client.expiresAt, auth.authentication.expiresAt);
   await assert.rejects(client.get('/../session'), /invalid management path/);
   await assert.rejects(client.post('/services'), /invalid management body/);
   const { seed, authorization } = await client.prepareEnrollment(server.id, (await client.get('/servers')).revision);

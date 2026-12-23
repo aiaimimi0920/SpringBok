@@ -67,7 +67,11 @@ if (services.length) {
 
 ## 部署与恢复
 
-将 [部署接口表](api.md) 中 `/api/v1` 改为 `/api/v1/admin`，即可用管理授权读取任务和实例、查询仓库与版本、计划首次部署或更新、提交、核对及独立验证。`GET /deployments/services` 每实例只列最新摘要；完整历史用 `POST /deployments/service-state`。以下额外操作都用 POST，计划和确认必须使用同一个授权，在两分钟内核对目标、资源、版本、风险后再决定是否提交。
+使用上面的管理会话。将 [部署接口表](api.md) 中的 `/api/v1/deployments` 换成 `/api/v1/admin/deployments`，即可读取任务、查询版本、计划、提交、核对及独立验证。
+
+`GET /deployments/services` 返回实例索引。对选中的 `id` 调用 `POST /deployments/service-state`，传 `{instanceId: id, reconcile: false}`。`history` 只列任务摘要；查看某次任务的详情用 `POST /deployments/state` 传 `{taskId}`。导入实例可以没有 taskId，不能把实例 ID 当作任意一次更新的任务 ID。
+
+以下操作都用 POST。计划和确认须使用同一授权，在两分钟内核对目标、资源、版本和风险。`canResume`、`canRestart` 只表示可以申请核验，不保证计划通过。见[排错指南](validation.md)。
 
 | 路径 | 输入和确认 |
 | --- | --- |

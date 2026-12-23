@@ -6,13 +6,15 @@ Core/Mongo/Periphery 作为首条产品链”的设计，不再将该方案作�
 ## SBA 主链
 
 ```text
-管理页 → Worker / Access / owner / Origin / CSRF
+管理页 → Access → /api/admin                 ┐
+部署脚本 → 部署 key → /api/v1               ├→ Worker 按身份与路由授权，校验写入来源和 CSRF
+管理脚本 → 管理 key → /api/v1/admin         ┘
   → ConnectionVault：连接、资源、秘密与不可变计划
   → DeploymentLocks + ConnectedDeployment：资源占用、任务和一次性许可
   → 固定 GitHub Actions executor → 应用 SBA → 认证回执
 ```
 
-入口为 `cloud/worker.mjs`、`cloud/deployment-api.mjs`，connected 派发入口为
+各入口的权限和有效期见[管理鉴权](private-cloud-management.md)。路由入口为 `cloud/worker.mjs`，部署操作由 `cloud/deployment-api.mjs` 分发，connected 派发入口为
 `cloud/connected-api.mjs`。平台不运行应用迁移，不推断数据库结构；应用执行合同见
 [共享生命周期](../ai-docs/lifecycle.md)，控制面操作见[服务生命周期](service-lifecycle.md)。
 

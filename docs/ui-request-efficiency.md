@@ -1,46 +1,26 @@
-# UI-06 全界面主题与状态请求预算
+# 服务页刷新与浏览器验证
 
-2026-10-23，主 AI 负责；代码、全套新静态资产与 Pages 已上线。用户授权覆盖 SpringBok、AssetLibrary、NAccount 全界面，并已明确授权提交推送及升级。
-
-正式管理后台继续使用原 cloud-admin tokens、布局和权限流程。本地 demo、配置审阅和执行控制台新增两个固定静态路径
-`/neuro.css`、`/local-neuro.css`，只映射现有文件，未放宽 CSP、同源检查或路径白名单。历史列表、字段值、错误 phase、
-预览标签、配置差异代码块分别映射语义色，避免旧浅底与暗色文字混搭；Pages 使用同值中性色，不从受保护控制面加载样式。
-
+服务页的查询调度由 `public/cloud-admin/service-list.js` 管理。云资源页另有[读取预算](resource-read-performance.md)；界面令牌与布局规则见[设计规范](ui-design-system.md)。
 服务页保留五秒活动查询，但周期请求仅包含删除、派发/未知派发、执行、提交或独立验证仍活动的实例。
 不重复取 services、不查终态实例，全部终态后停止。首次进入、操作完成、恢复可见会完整读取。
 恢复可见时若部署弹窗仍开着，等关闭后合并补读一次；成功提交或导入自带的刷新不再重复。
 其他浏览器新建的实例不再在活动轮询期间每五秒自动发现，需重新加载页面或恢复可见后读取。
 隐藏时不发送周期查询，后台 reconcile、unknown、锁/许可和回执保持，不重放 submit/dispatch。
 
-验证命令：
+## 验证
 
-`tests/browser/service-polling.mjs` 已纳入 `.github/workflows/demo-browser.yml` 的默认
-浏览器回归；以下命令仍可用于本地聚焦验证。实际 CI 结果按对应提交核对，不继承历史通过数。
+按 `.github/workflows/demo-browser.yml` 准备浏览器、合成身份与本地 workerd。在仓库根目录运行：
 
-```powershell
-rtk proxy node tests/browser/service-polling.mjs
-rtk proxy node tests/browser/connected-execution.mjs
-rtk proxy node tests/browser/service-verification.mjs
-rtk proxy node tests/browser/neuro-ui.mjs
-rtk proxy node tests/browser/config-review.mjs
-rtk proxy node tests/browser/local-neuro-ui.mjs
-rtk proxy node --test pages/docs.test.mjs
-rtk proxy node pages/check-example.mjs
-rtk proxy node pages/build.mjs <新的空输出目录>
+```sh
+node tests/browser/service-polling.mjs
+node tests/browser/connected-execution.mjs
+node tests/browser/service-verification.mjs
+node tests/browser/neuro-ui.mjs
 ```
 
-浏览器使用实际页面与 workerd、隔离合成身份/provider，无生产访问；请求计数、终态停止、验证活动、隐藏/恢复及零派发通过。
-四页主题、五种宽度、焦点/弹窗/错误/禁用等既有浏览器回归通过。配置审阅使用真实本地回环 server。
-Windows 下 demo 报 `UNSUPPORTED_PLATFORM`，配置 CLI 两项分别受 Linux-only 文件边界和 symlink EPERM 限制；未标绿、未放宽保护。
-新增本地主题浏览器保护使用真实 demo/test-console HTML、CSS、控制器和合成只读状态，四种宽度、面板/历史/错误/焦点/弹窗 Escape 与零写操作通过；这不是 Linux 持久化或真实执行验收。
-Pages 文档 6 项、示例校验及隔离静态构建通过；实际静态产物在 GitHub project 子路径下验证五种宽度、深色背景、绿色品牌且没有外部请求或写操作。
+检查请求次数、终态停止、隐藏恢复和无重复派发。`tests/browser/local-neuro-ui.mjs` 使用本地页面与合成状态，不代替 Linux 持久化、正式管理站或真实执行验收。
 
-本轮三个项目的 68 个新增/修改文本文件经过 UTF-8 无 BOM 与各仓库 `git diff --check` 检查；固定版本 Gitleaks 8.30.1 扫描变更文件快照未发现泄漏，不代表全历史或运行时渗透测试。
-
-双入口影响：没有 SBA 清单/字段、CLI 或生命周期合同变更，因此不修改 ai-docs 协议说明；人类入口补充实际控制台刷新方式。
-发布仍需原精确版本和独立 verify；UI 与本地请求减少不等于部署成功，也不承诺云费用下降的实测比例。
-
-## 实际发布与生产核验
+## 历史现场核验（UI-06，2026-10-23）
 
 - PR #105 正常合并，代码 main `5b7d21e355a4f916f7d7c71acdd016c658c82828` 的全部 CI 成功，Pages publish 成功。
   PR 首轮 synthetic sba-windows 有一次 60 秒原生 PowerShell 超时，本地同套 4/4 通过，精确失败 job 重跑一次后成功；

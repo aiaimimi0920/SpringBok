@@ -19,6 +19,7 @@ try {
   await ready(page);const button=page.getByRole('button',{name:'恢复升级',exact:true});await button.click();
   const dialog=page.getByRole('dialog',{name:'恢复升级',exact:true}),confirm=dialog.getByRole('button',{name:'确认恢复升级',exact:true});
   await confirm.waitFor();await page.waitForFunction(()=>!document.querySelector('dialog[open] button.primary').disabled);
+  assert.match(await dialog.getByRole('status').innerText(), /未领取执行许可.*重新派发一次/);
   assert.equal(state.dispatches,2);await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.equal(state.dispatches,2);
   await button.click();await page.waitForFunction(()=>!document.querySelector('dialog[open] button.primary').disabled);
   for(const width of [1440,390]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:join(directory,`restart-update-${width}.png`)});}

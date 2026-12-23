@@ -10,8 +10,7 @@ const getRoutes = new Set(['/session', '/connections', '/resources', '/deploymen
 const postRoutes = new Set(['catalog', 'versions', 'application', 'plan', 'submit', 'state', 'reconcile', 'service-state', 'verify', 'restart-plan', 'restart-submit'].map(route => '/deployments/' + route));
 import { reply } from './api-response.mjs';
 
-// Intercept this namespace even when disabled: it must never fall through to
-// the human Access route, assets, or another authentication mechanism.
+// 先截获整个 /api/v1，再将 /admin 分给独立管理授权。禁用或校验失败也不回退到 Access。
 export function isDeploymentKeyRequest(request, _env) {
   const path = new URL(request.url).pathname;
   return path === prefix || path.startsWith(prefix + '/');

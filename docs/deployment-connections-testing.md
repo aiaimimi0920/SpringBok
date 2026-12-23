@@ -1,50 +1,26 @@
-# 连接与部署手测指南
+# 从连接到回执：管理站手测
 
-2026-10-07。设置、资源及部署执行链已发布；真实用户整链手测仍待完成。
+使用获准的 `ADMIN_ORIGIN` 和测试账号。以下路径相对该 origin。先确定测试仓库、目标账号、允许创建的资源及清理责任；没有写入授权时，使用合成测试，勿向真实租户提交。
 
-## 入口
+| 页面 | 可核对的内容 |
+| --- | --- |
+| `/`、`/services`、`/deploy` | 同一服务页：部署、导入、实例状态与可用操作 |
+| `/settings` | 添加、验证、更新或停用连接 |
+| `/resources` | 云账号、资源清单、登记与用量 |
+| `/history` | 旧固定策略、联调节点与目录，不是新实例的任务列表 |
 
-- 设置：https://springbok-test.aiaimimi.com/settings
-- 云资源：https://springbok-test.aiaimimi.com/resources
-- 新建部署：https://springbok-test.aiaimimi.com/deploy
-- 旧部署历史：https://springbok-test.aiaimimi.com/
+## 准备与审阅
 
-继续使用原 Cloudflare Access 管理员登录。NAccount 业务登录与 SpringBok 的 Access
-登录是两个身份入口；本轮未将两者改为同一登录系统。
+1. 在连接设置中选择 Cloudflare，填写连接名称、Account ID 和 API Token；GitHub 仓库连接填写 `owner/repository` 与 PAT。分别验证并保存。重读后应只看到公开信息。只读校验通过不代表有发布权限，应用源码凭据也不是平台派发凭据。
+2. 在云资源页核对账户和目标。查看清单不等于登记，登记不等于创建。旧 v1 计划绑定已有登记，登记过期需重新发现并登记；v2 首次部署在确认后按声明准备资源。域名选择需核对 Zone 和子域，不能把已有生产数据当作新实例的初始化目标。
+3. 从服务页选择“部署服务”。默认从仓库和版本列表选择；也可用“指定来源”读取完整提交 SHA。根据**该提交**的声明填写环境、账号、目标和公开配置，秘密只用受管引用。不要照抄其他服务的 Worker 名、版本或域名。
+4. 核对计划中的应用与执行器版本、环境、账号、创建或保留的资源及域名。取消应不派发。计划过期、连接版本变化或目标冲突时，重新读取并审阅，不修改确认请求。
 
-## 操作顺序
+## 确认与核对
 
-1. 在设置页添加 Cloudflare 连接：名称、Account ID、API Token。只读验证需要指定
-   账号的 Account Settings Read；后续列举需要对应 D1/KV/R2 读取权限。实际部署还需
-   所选应用所要求的写权限，保存成功不等于写权限已验证。不要填写 Global API Key。
-2. 添加 GitHub 连接：名称、`owner/repository`、PAT。NAccount 仓库为
-   `aiaimimi0920/NAccount`。PAT 须能读取该仓库源码、metadata 和 workflows；执行器的
-   dispatch 使用平台独立凭据，不要求把该凭据填入应用连接。
-3. 在云资源页选择 Cloudflare 连接，分别读取需要的 D1、KV、R2，再显式登记已有资源。
-   平台不自动创建资源；R2 是对象存储，不是数据库。NAccount 声明只要求 D1 和 KV。
-4. 在新建部署页选择 GitHub 连接、输入完整 40 位 commit SHA，点击“读取应用声明”。
-   NAccount 当前已合并且 main CI 成功的声明版本为：
-   `06fdb8b99e5941a6b899bdc76991beedefc5087a`。
-5. 选择 Cloudflare 连接、环境标识和资源，填写声明生成的应用公开配置。NAccount
-   要求两个不同 Worker 名称及两个不同 HTTPS 自定义域名，其他变量按应用需要填写。
-   不要在公开配置放密码或 Token；这些配置会进入 GitHub Actions 任务。
-6. 点击“审阅部署计划”，检查固定 SHA、账号、资源和配置。到此不执行任何部署。
-   若登记读取超过五分钟，按提示返回资源页重新读取并登记。
-7. 只有确认全新目标获得授权且资源可用于首次初始化，才点击“确认部署”。已有
-   `naccount-auth`、`naccount-admin`、`auth.aiaimimi.com`、`accounts-admin.aiaimimi.com`
-   及原 D1/KV 不得当新实例重跑。升级不是首次部署，此界面不替代升级流程。
-8. 在部署任务列表打开任务、查看 Actions 链接，点击“读取执行结果”。Actions 的绿色
-   成功不等于应用成功，以平台验核后的应用回执为准；unknown/failed/准备不确定时
-   保留任务 ID 与错误，不另建任务重复运行。
+- 只有获准执行时才确认一次。记录 `taskId`，在实例状态中核对运行和应用回执。刷新列表不是重派；GitHub 绿色、HTTP 200、`deployed-unverified` 都不能代替业务验收。
+- 升级从原实例发起，核对父任务、候选 SHA、递增版本和资源保留。独立验证不发布；隔离预升级会运行应用并使用独立资源，其清理需要单独批准。
+- 提交响应丢失、准备未确认、结果未知时先查原任务。按[排错指南](../ai-docs/validation.md)区分继续准备、许可前重派和核对，不通过新建实例、停用连接或清除占用恢复。
+- 记录实际覆盖的步骤、未验证项和脱敏结果。连接停用不撤销供应商 Token，不取消已批准的任务。删除、预览清理和套件退役的条件不同，见[服务生命周期](service-lifecycle.md)。
 
-## 预期与限制
-
-保存后不显示密钥；刷新后只显示公开连接元数据。连接停用阻止新批准，不撤销供应商
-Token，也不撤回已批准的在途许可。当前仅支持声明驱动的 Cloudflare Workers 首次部署，
-不包含 SSH/VPS 添加、GitHub App 安装、自动创建数据库或现有实例升级。
-
-仓库转为公开解决本次托管 CI 限制，不代表所有 Secrets 或工作流应公开。只能执行信任
-的固定应用版本并使用最小权限 Token；声明冲突检查不是对任意应用代码的隔离沙箱。
-
-本次已验证本地合成流程、精确 CI、线上发布和访问拒绝边界；没有声称已完成新连接驱动
-的真实应用发布。现有 NAccount 保持原实例和数据，原 unknown 回执与四条历史未覆盖。
+本地回归入口：`tests/browser/connections.mjs`、`tests/browser/service-lifecycle.mjs`、`tests/browser/unstarted-update-recovery.mjs`。运行环境与完整顺序以 `.github/workflows/demo-browser.yml` 为准。

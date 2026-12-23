@@ -10,7 +10,7 @@
 | --- | --- |
 | `CONNECTIONS` / `ConnectionVault` | owner 的连接与秘密保险库、资源登记、准备记录、计划和服务索引 |
 | `CONNECTED_TASKS` / `ConnectedDeployment` | connected 不可变任务、执行身份、一次性许可与回执 |
-| `DEPLOYMENT_LOCKS` / `DeploymentLocks` | 账户及 GitHub 锁域的资源归属、串行执行 lane |
+| `DEPLOYMENT_LOCKS` / `DeploymentLocks` | 账户及 GitHub 锁域的资源归属、独占或按范围并行的执行名额 |
 | `SBA_TASKS` / `SbaDeployment` | 既有固定 policy 任务和受限恢复历史 |
 | `REGISTRY` / `OwnerCatalog` | owner 的服务器/服务目录与加入投影 |
 | `NODES` / `NodeMailbox` | 节点身份、加入、角色鉴权、控制 probe 与心跳 |
@@ -32,6 +32,8 @@ owner 来自经过验证的服务端身份，不由请求体、邮箱展示名�
 调用不是分布式事务：先记录意图，再执行，最后核对；中断保留中间态、归属和原回执。
 部分账户占用、资源创建未知、许可丢失和删除未知不能通过清表或换 task ID 重做。
 服务准备、导入、更新和删除的具体步骤集中于[服务生命周期](service-lifecycle.md)。
+
+`cloud/deployment-lanes.mjs` 将执行名额和资源归属分开。单账号 v2 Workers 且目标仅为 Worker/域名时，同一 owner 最多并行四个不同的仓库与环境组合，仍须逐项核对资源冲突。共享期间 `deployment_lane` 存放 `scoped-deployments/v1`，实际占用在 `deployment_active`。旧版本只能看到账号忙，不能接管这些任务。回退前先停新提交，用支持共享名额的版本确认在途任务收尾、名额已释放；不能手动清锁。
 
 NodeTelemetry 与任务存储分离：节点鉴权事务结束后 Worker 才转发受限内部上下文；
 观测 DO 原子保存代次/序号、限频、latest 和回执。内部上下文不是公网签名凭据。

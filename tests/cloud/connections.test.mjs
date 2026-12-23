@@ -169,7 +169,7 @@ test('in-place token rotation preserves working credential on 422, rotates atomi
   const { f, state } = await connectionsFixture();
   try {
     const session = await auth(f), request = input(), originalKey = f.bindings.CONNECTIONS_ENCRYPTION_KEY;
-    const created = await post(f, session, request);
+    await post(f, session, request);
     state.reject = true;
     await post(f, session, { action: 'rotate', id: request.id, revision: 1, token: 'rejected-token-value-123456' }, 422);
     state.reject = false;

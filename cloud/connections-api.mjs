@@ -1,7 +1,7 @@
 import { sameProof, signSession } from './access.mjs';
 import { validVaultKey } from './connections-contract.mjs';
 export const connectionsEnabled = env => env.ENABLE_CONNECTIONS === 'yes' && !!env.CONNECTIONS && validVaultKey(env.CONNECTIONS_ENCRYPTION_KEY);
-const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+import { reply } from './api-response.mjs';
 export async function adminConnectionsRequest(request, env, session, readBody) {
   if (session.automation) return reply({ error: 'access-denied' }, 403);
   if (!connectionsEnabled(env)) return reply({ error: 'connections-disabled' }, 503);

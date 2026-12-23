@@ -8,9 +8,7 @@ import { sbaDiagnosticHeaders } from '../src/sba/diagnostics.mjs';
 import { legacyImportRequest } from './service-import-api.mjs';
 import { automationAnchor } from './automation-deployment.mjs';
 const verifyOidc = createSbaOidcVerifier();
-const reply = (value, status = 200) => Response.json(value, { status, headers: {
-  'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-} });
+import { reply } from './api-response.mjs';
 
 export function isSbaMachineRequest(request, env) {
   const url = new URL(request.url);

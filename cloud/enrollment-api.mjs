@@ -3,7 +3,7 @@ import { isUuid } from './catalog-contract.mjs';
 import { nodeMailboxName } from './node-protocol.mjs';
 import { enrollmentStart, enrollmentTarget, joinInput, requireEnrollment } from './enrollment-contract.mjs';
 
-const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+import { reply } from './api-response.mjs';
 export const enrollmentEnabled = env => env.ENABLE_ADMIN === 'yes' && env.ENABLE_CATALOG === 'yes' && env.ENABLE_NODE_MAILBOX === 'yes' && env.ENABLE_NODE_ENROLLMENT === 'yes' && !!env.REGISTRY && !!env.NODES;
 const catalogFor = (env, ownerId) => env.REGISTRY.get(env.REGISTRY.idFromName(`catalog/v1/${ownerId}`));
 const nodeFor = (env, context) => env.NODES.get(env.NODES.idFromName(nodeMailboxName(context)));

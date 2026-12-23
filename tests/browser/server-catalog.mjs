@@ -26,7 +26,7 @@ try {
     await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body }).catch(() => {});
   });
   const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
-  const notice = page.locator('#catalog-notice'), rows = page.locator('#servers > li[data-server-id]');
+  const rows = page.locator('#servers > li[data-server-id]');
   const posts = () => requests.filter(r => r.path === '/api/admin/servers' && r.method === 'POST').length;
   const waitReady = () => page.getByText(/目录版本 \d+/).waitFor();
   const waitSaved = () => page.getByText(/目录已保存（版本 \d+）/).waitFor();

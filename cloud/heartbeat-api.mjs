@@ -2,7 +2,7 @@ import { isUuid } from './catalog-contract.mjs';
 import { nodeMailboxName } from './node-protocol.mjs';
 import { heartbeatInput } from './heartbeat-contract.mjs';
 
-const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+import { reply } from './api-response.mjs';
 export const heartbeatEnabled = env => env.ENABLE_NODE_MAILBOX === 'yes' && env.ENABLE_NODE_CREDENTIALS === 'yes' && env.ENABLE_NODE_HEARTBEAT === 'yes' && !!env.NODES;
 const nodeFor = (env, context) => env.NODES.get(env.NODES.idFromName(nodeMailboxName(context)));
 export async function nodeHeartbeatRequest(request, env, readBody) {

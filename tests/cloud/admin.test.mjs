@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { adminFixture, origin } from './admin-fixture.mjs';
+import { adminFixture } from './admin-fixture.mjs';
 test('Access login return can enter services and history without allowing cross-site APIs', async () => {
   const f = await adminFixture();
   try {

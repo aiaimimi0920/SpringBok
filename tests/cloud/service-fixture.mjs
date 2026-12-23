@@ -4,7 +4,7 @@ import { connectedFixture } from './connected-fixture.mjs';
 import { manifest, sourceSha } from './sba-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 
-export const updatedSha = 'c'.repeat(40), invalidSha = 'd'.repeat(40);
+export const updatedSha = 'c'.repeat(40);
 export async function serviceFixture(overrides={}) {
   const fixture = await connectedFixture(overrides), { f, state, session } = fixture, prior = state.provider;
   const metadata = repository => ({ id: repository === 'owner/repo' ? 2 : repository === 'owner/second' ? 3 : 4, full_name: repository, default_branch: 'main' });

@@ -2,7 +2,7 @@ import { nodeMailboxName } from './node-protocol.mjs';
 import { isUuid } from './catalog-contract.mjs';
 import { identityRequest } from './credential-contract.mjs';
 
-const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+import { reply } from './api-response.mjs';
 export async function nodeCredentialRequest(request, env, readBody) {
   if (env.ENABLE_NODE_MAILBOX !== 'yes' || env.ENABLE_NODE_CREDENTIALS !== 'yes' || !env.NODES) return reply({ error: 'node credentials disabled' }, 503);
   const url = new URL(request.url);

@@ -1,5 +1,5 @@
 import { connectedStub, connectedTaskId, accountStub } from './connected-store.mjs';
-import { sbaRequest, sbaDigest, canonicalSba, exactSba, requireSba, requirePlan, sbaPolicy } from './sba-control.mjs';
+import { sbaRequest, canonicalSba, exactSba, requireSba, requirePlan, sbaPolicy } from './sba-control.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 import { recoverSbaReceipt } from '../src/sba/artifact.mjs';
 import { githubSourcePack, SOURCE_CONTENT_TYPE } from '../src/sba/source.mjs';
@@ -16,7 +16,7 @@ import { needsDispatchDiscovery } from './sba-store.mjs';
 import { repairedCleanup } from '../src/sba/cleanup-repair.mjs';
 export const connectedEnabled=env=>env.ENABLE_CONNECTED_DEPLOYMENTS==='yes'&&!!env.CONNECTED_TASKS&&!!env.DEPLOYMENT_LOCKS;
 const vaultFor=(env,owner)=>env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${owner}`));
-const reply=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'}});
+import { reply } from './api-response.mjs';
 const verifyOidc=createSbaOidcVerifier();
 export async function submitConnected(env,session,input){
   requireSba(connectedEnabled(env));exactSba(input,['taskId','draft','plan','expiresAt','confirmation']);connectedTaskId(input.taskId);

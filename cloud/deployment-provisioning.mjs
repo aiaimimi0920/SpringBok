@@ -16,7 +16,7 @@ export async function automaticDraft(vault,owner,input,application){
   exactSba(input.resources,[]);exactSba(input.accounts??{},declaration.accounts.slice(1).map(a=>a.key));
   for(const account of declaration.accounts){
     const reference=connectionReference(account.key==='runtime'?input.cloudflare:input.accounts[account.key]);
-    const {row,sealed}=vault.activeConnection(reference.id,reference.revision);requireSba(row.provider==='cloudflare');
+    const {row}=vault.activeConnection(reference.id,reference.revision);requireSba(row.provider==='cloudflare');
     const connectionKey=account.key==='runtime'?'cloudflare':'cloudflare_'+account.key;
     connections[connectionKey]=reference;credentials[account.secret]=connectionKey;
     accounts[account.key]={accountId:row.target,connection:reference};

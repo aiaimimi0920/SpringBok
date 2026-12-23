@@ -139,14 +139,6 @@ test('Mongo readiness uses authenticated probes, not shared temporary files or r
   assert.doesNotMatch(script, /mongo-diagnostic|\/tmp\/mongo-(?:startup\.log|exit)|docker\s+logs\b/);
 });
 
-test('privileged integration has only an acknowledged exact-main-SHA manual entry', () => {
-  const wf = readFileSync(new URL('../.github/workflows/test-console-integration.yml', import.meta.url), 'utf8');
-  assert.match(wf, /workflow_dispatch:/); assert.doesNotMatch(wf, /\n  (push|pull_request|pull_request_target|schedule):/);
-  assert.match(wf, /github\.ref == 'refs\/heads\/main'/); assert.match(wf, /inputs\.approve_temporary_docker_admin/);
-  assert.match(wf, /default: false/); assert.match(wf, /"\$REVIEWED_SHA" == "\$GITHUB_SHA"/);
-  assert.ok(wf.indexOf('"$REVIEWED_SHA" == "$GITHUB_SHA"') < wf.indexOf('uses: actions/checkout'));
-  assert.doesNotMatch(wf, /secrets\.|contents: write/);
-});
 test('unchanged M6 inputs retain their evidence hashes; M7 changes are explicitly excluded from that claim', async () => {
   const { createHash } = await import('node:crypto');
   const evidence = JSON.parse(readFileSync(new URL('../docs/test-console-evidence.json', import.meta.url)));

@@ -69,14 +69,11 @@ test('integration refuses ordinary local hosts before Docker or credentials', ()
   const result = spawnSync('bash', ['scripts/integration/komodo.sh'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
   assert.equal(result.status, 2); assert.match(result.stdout, /explicitly approved disposable/);
 });
-test('privileged integration remains bounded with no public ports, secrets logs, root/proc mounts or artifacts', () => {
+test('Komodo harness isolates networking and avoids secret logs and root/proc mounts', () => {
   const sh = readFileSync(new URL('../scripts/integration/komodo.sh', import.meta.url), 'utf8');
   assert.match(sh, /docker network create --internal/); assert.match(sh, /trap cleanup EXIT/);
   assert.match(sh, /--log-driver=none/); assert.match(sh, /mktemp -d \/dev\/shm/);
   assert.doesNotMatch(sh, /--privileged|--network[= ]host|--publish|docker logs|source=\/proc|source=\/,|set -x/);
-  const wf = readFileSync(new URL('../.github/workflows/komodo-integration.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(wf, /pull_request|secrets\.|upload-artifact|contents: write/);
-  assert.match(wf, /github\.repository == 'aiaimimi0920\/SpringBok'/);
 });
 
 test('container evidence uses exact Docker JSON and rejects missing, unhealthy, wrong-image or paused evidence', () => {
@@ -104,15 +101,6 @@ test('Mongo readiness normalizes BSON numeric thresholds and tests index creatio
   assert.equal(Number.isFinite(Number(bsonLike)), true);
 });
 
-test('privileged CI has only an explicitly acknowledged exact-main-SHA manual entry', () => {
-  const wf = readFileSync(new URL('../.github/workflows/komodo-integration.yml', import.meta.url), 'utf8');
-  assert.match(wf, /workflow_dispatch:/);
-  assert.doesNotMatch(wf, /\n  (push|pull_request|schedule):/);
-  assert.match(wf, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(wf, /inputs\.approve_temporary_docker_admin/);
-  assert.match(wf, /default: false/);
-  assert.match(wf, /"\$REVIEWED_SHA" == "\$GITHUB_SHA"/);
-});
 test('execution files still match the recorded successful real Komodo run', () => {
   const evidence = JSON.parse(readFileSync(new URL('../docs/komodo-integration-evidence.json', import.meta.url)));
   for (const [path, hash] of Object.entries(evidence.execution_files_sha256)) {

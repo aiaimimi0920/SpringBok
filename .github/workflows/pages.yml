@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: [README.md, 'docs/*.md']
   workflow_dispatch:
 
 permissions:

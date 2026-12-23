@@ -21,6 +21,14 @@ export async function adminRequest(request, env, readBody) {
       const response = await env.ASSETS.fetch(new Request(asset, request));
       return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...headers } });
     }
+    return await adminOperation(request, env, session, readBody);
+  } catch { return reply({ error: 'admin access denied, stale plan or persistence uncertain' }, 403); }
+}
+
+// Authenticated business operations only. Assets and Access identity never pass through the key API.
+export async function adminOperation(request, env, session, readBody) {
+  try {
+    const url = new URL(request.url);
     if (url.pathname.startsWith('/api/admin/sba/')) return adminSbaRequest(request, env, session, readBody);
     if (url.pathname.startsWith('/api/admin/deployments')) return adminDeploymentRequest(request, env, session, readBody);
     if ((url.pathname.startsWith('/api/admin/connections') || url.pathname.startsWith('/api/admin/resources'))) return adminConnectionsRequest(request, env, session, readBody);

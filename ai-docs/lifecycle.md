@@ -42,7 +42,7 @@ Success 均不足以恢复。平台追加持久 `receiptRecovery` 观察，保�
 释放原 lane 并开放后续升级，真实应用 unknown/failed 不会被覆盖。API 返回
 `receiptRecovery.original` 和 `observedAt` 供核对历史；这不是独立健康 verify 晋级 UNKNOWN。
 
-对已取得应用 `unknown` 回执的同实例 Workers 更新，真人 owner 可在独立可用性验证通过后
+对已取得应用 `unknown` 回执的同实例 Workers 更新，owner 可通过管理站或 [管理 API](management-api.md) 在独立可用性验证通过后
 选择“核对现场版本”。平台核对指定账号、原 Worker 的全量活跃部署、部署时间窗口和原 D1/KV
 绑定，确认后在原任务旁追加 `observation`，保留关联目标、核对时刻和 Worker 版本 ID。
 目标 SHA 来自原请求，不是 Cloudflare 对活跃制品源码的证明。登记为一次观察，不是实时状态、

@@ -5,6 +5,14 @@ export class DeploymentLocks extends Locks {
   claimError(...args) { try { this.claim(...args); return null; } catch (error) { return error.message; } }
 }
 export class ConnectedDeployment extends ConnectedStore {
+  async settle(actor, envelope) {
+    if (this.env.TEST_FAIL_SETTLE === 'yes') throw new Error('synthetic receipt write failure');
+    return super.settle(actor, envelope);
+  }
+  markUnknown(...args) {
+    if (this.env.TEST_FAIL_UNKNOWN === 'yes') throw new Error('synthetic unknown write failure');
+    return super.markUnknown(...args);
+  }
   expirePermit() {
     const sql=this.ctx.storage.sql,job=JSON.parse(this.rawJob());
     job.permitDeadline=Date.now()-1000;job.submittedAt=job.permitDeadline-900000;

@@ -6,6 +6,13 @@
 
 ## 当前任务
 
+**API-04：管理操作 API 与部署对账；负责人：本轮 Codex。** 按 #177 未启动重派、#174 未知升级登记和删除核对历史，
+为正式管理界面的业务操作提供独立、限时、固定 owner 的脚本入口，共用原校验和确认流程；优化单实例读取，
+修正删除状态下的操作提示与回执持久化错误处理。保留原部署 key 和机器委托范围，不发布、不配发凭据、不操作线上任务。
+已实现[管理 API 与 Node 客户端](../ai-docs/management-api.md)。本地 workerd 覆盖管理路由对照、签名隔离、
+加入、删除丢响应、持久化失败与 257 条历史投影；修正域名迁移夹具跨会话 CSRF 后部署 key 定向通过。
+SQL 仍可能扫描历史，未测线上耗时与费用。完整门禁见对应 PR；下一步须另获授权才可发布、配置短期授权和做真实验收。
+
 **API-03：部署 API key 的未启动任务受控恢复；负责人：本轮 AI。** 为独立 `/api/v1` API key 开放 `POST /api/v1/deployments/restart-plan` 与 `POST /api/v1/deployments/restart-submit`，严格限定原 owner 的 `deploy` / `update` 任务且未消费一次性许可（`permitId === null`、零秘密交付、GitHub 首次 run 终态失败、最多 3 次、旧 `runId` 永久隔离、保留原账号执行 lane），继续拒绝 `preview` / `destroy-preview` / `repair` 与已领取许可的任务；同步更新 `ai-docs/api.md` 共享参考与 workerd 合同测试。
 
 **SV-OBS-01：未知升级的现场状态登记；负责人：本轮 Codex。** 只对账原单账号 Workers 实例的活跃版本和 D1/KV 绑定；原回执、数据保全状态、资源锁与升级资格不变。不重新发布应用。

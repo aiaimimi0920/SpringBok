@@ -8,7 +8,7 @@ import { resourceCapacity } from './resource-capacity.mjs';
 import { deploymentInput, deploymentDeclaration, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
-import { serviceSummary, serviceEntries, updateOperation } from './service-instance.mjs';
+import { serviceSummary, serviceEntries, serviceId, updateOperation } from './service-instance.mjs';
 import { connectedTaskId } from './connected-store.mjs';
 import { connectBrand, inventory, useRepository } from './brand-resources.mjs';
 import { usageOperation, saveResourceBudget } from './resource-budgets.mjs';
@@ -22,6 +22,20 @@ import { cancellationIdentity, cancellationRecord, sameCancellation } from './de
 import { applicationSecretProfiles, saveApplicationSecrets, reserveApplicationSecrets, applicationCredential } from './application-secrets.mjs';
 import { retirementIndex, retirementRecord, retirementPlan, retireService, assertNotRetired } from './service-retirement.mjs';
 import { serviceObservation, observationPlan, recordObservation } from './service-observation.mjs';
+
+// Keep legacy rows (no service summary) keyed by task. SQLite still scans the records,
+// but no unrelated plan, credentials metadata or preparation intent crosses the RPC boundary.
+function instanceRecords(sql, instanceId, headOnly = false) {
+  connectedTaskId(instanceId);
+  const rows = sql.exec(`SELECT task,record FROM connection_deployments
+    WHERE COALESCE(json_extract(record,'$.service.id'),task)=? ORDER BY rowid DESC LIMIT ?`, instanceId, headOnly ? 1 : -1);
+  return Array.from(rows, ({ task, record }) => {
+    const entry = JSON.parse(record);
+    requireSba(connectedTaskId(task) === entry?.taskId && serviceId(entry) === instanceId);
+    requireSba(entry.service == null || entry.service.id === instanceId);
+    return entry;
+  });
+}
 
 export class ConnectionVault extends DurableObject {
   observationPlan(owner, input) { return observationPlan(this, owner, input); }
@@ -206,7 +220,7 @@ export class ConnectionVault extends DurableObject {
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。
       const cloudflare=this.row(plan.connections.cloudflare.id);requireSba(cloudflare);record.accountId=JSON.parse(cloudflare.metadata).target;
       if(prior){const old=JSON.parse(prior.record);requireSba(old.digest===record.digest);return {...old,alreadyReserved:true};}
-      if(plan.operation){const source=plan.operation.action==='preview'?plan.operation.context.source:{instanceId:plan.operation.instanceId,taskId:plan.operation.previousTaskId};assertNotDeleting(this,owner,source.instanceId);const entries=serviceEntries(sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r=>JSON.parse(r.record)),source.instanceId);requireSba(entries.length&&entries[0].taskId===source.taskId);}
+      if(plan.operation){const source=plan.operation.action==='preview'?plan.operation.context.source:{instanceId:plan.operation.instanceId,taskId:plan.operation.previousTaskId};assertNotDeleting(this,owner,source.instanceId);requireSba(instanceRecords(sql,source.instanceId,true)[0]?.taskId===source.taskId);}
       for(const ref of Object.values(plan.connections))this.activeConnection(ref.id,ref.revision);
       for(const row of Object.values(plan.resources)){if(plan.accounts&&row.provision)continue;const current=sql.exec('SELECT metadata FROM resources WHERE id=?',row.id).toArray()[0];requireSba(current&&JSON.parse(current.metadata).revision===row.revision);requirePlan(continuesInstance(plan)||Date.now()-row.checkedAt<=300000,'resource-listing-expired');}
       if(plan.credentials)record.credentials=plan.credentials;
@@ -242,6 +256,16 @@ export class ConnectionVault extends DurableObject {
       });
     });
   }
+  activeServiceHead(owner, taskId) {
+    return this.ctx.storage.transactionSync(() => {
+      const entry = this.deploymentRecord(owner, taskId);
+      requireSba(entry);
+      const instanceId = serviceId(entry);
+      assertNotDeleting(this, owner, instanceId);
+      requireSba(instanceRecords(this.ctx.storage.sql, instanceId, true)[0]?.taskId === taskId);
+      return instanceId;
+    });
+  }
   markPreviewDeleted(owner,instanceId){
     connectedTaskId(instanceId);
     return this.ctx.storage.transactionSync(()=>{
@@ -264,7 +288,17 @@ export class ConnectionVault extends DurableObject {
   }
   serviceIndexData(owner){
     return this.ctx.storage.transactionSync(()=>{
-      const deployments=this.deploymentIndex(owner),retired=this.retirementIndex(owner),deleted=this.deletedInstanceIds(owner),imported=this.importedIndex(owner);
+      this.deploymentGuard(owner);
+      const deployments = [], seen = new Set();
+      const rows = this.ctx.storage.sql.exec("SELECT task,json_extract(record,'$.taskId','$.createdAt','$.service') AS summary FROM connection_deployments ORDER BY rowid DESC");
+      for (const { task, summary } of rows) {
+        const [taskId, createdAt, service] = JSON.parse(summary);
+        requireSba(connectedTaskId(task) === taskId && Number.isSafeInteger(createdAt) && createdAt > 0);
+        const id = connectedTaskId(service === null ? taskId : service.id);
+        if (!seen.has(id)) deployments.push({ taskId, createdAt, service });
+        seen.add(id);
+      }
+      const retired=this.retirementIndex(owner),deleted=this.deletedInstanceIds(owner),imported=this.importedIndex(owner);
       return {deployments,excluded:[...new Set([...retired.map(row=>row.instanceId),...deleted])],imported};
     });
   }
@@ -273,7 +307,8 @@ export class ConnectionVault extends DurableObject {
       this.guard(owner);const isImported=importedId(instanceId);
       if(!isImported)connectedTaskId(instanceId);
       const imported=isImported?this.importedIndex(owner).find(row=>row.id===instanceId)??null:null;
-      const entries=isImported?[]:serviceEntries(this.deploymentIndex(owner),instanceId);
+      if (!isImported) this.deploymentGuard(owner);
+      const entries=isImported?[]:instanceRecords(this.ctx.storage.sql,instanceId);
       return {imported,entries,retirement:retirementRecord(this,owner,instanceId),deletion:deletionRecord(this,owner,instanceId),
         observation:serviceObservation(this,entries[0]?.taskId)};
     });

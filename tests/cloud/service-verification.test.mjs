@@ -5,7 +5,7 @@ import { fakeToken } from './connections-fixture.mjs';
 import { serviceFixture, updatedSha } from './service-fixture.mjs';
 
 test('independent exact-release verify preserves unknown receipt and claims, grants no deployment secrets, and survives restart',async()=>{
-  const {f,state,api,preview,submit,machine,receipt,session}=await connectedFixture();
+  const {f,state,api,preview,submit,machine,receipt,session}=await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
   try{
     const plan=await preview();assert.equal((await submit(plan)).status,200);
     const originalRequest=structuredClone(state.request);

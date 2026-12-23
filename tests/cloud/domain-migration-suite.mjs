@@ -25,9 +25,14 @@ export async function domainMigrationCase(x, recover=false) {
     }
     return oldProvider(request,context);
   };
-  const owner={token:f.jwt(),headers:{'x-csrf-token':auth.csrf}};
+  // CSRF is bound to the exact JWT, not just its owner. Setup may cross a second boundary.
+  const token = f.jwt(), session = await f.call('/api/admin/state', { token });
+  assert.equal(session.status, 200);
+  const owner = { token, headers: { 'x-csrf-token': session.json().csrf } };
   const listing=await f.call('/api/admin/resources',{...owner,body:{action:'discover',connectionId:input.cloudflare.id,kind:'zone',cursor:''}});
+  assert.equal(listing.status, 200, listing.text);
   const reg=await f.call('/api/admin/resources',{...owner,body:{action:'register',connectionId:input.cloudflare.id,kind:'zone',listingId:listing.json().id,resourceId:zone.id}});
+  assert.equal(reg.status, 200, reg.text);
   const {id,revision}=reg.json().resource, choice=subdomain=>({resource:{id,revision},subdomain});
   const first=(await post('plan',{...input,values:{url:oldHost}})).json();
   assert.equal((await post('submit',bare(first))).status,200);

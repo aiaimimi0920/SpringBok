@@ -109,8 +109,25 @@ test('lost new dispatch cannot be replayed and disabling execution rejects confi
   } finally {await f.close();}
 });
 
+test('failed unstarted state writes are observable by both reconcile and alarm without a second dispatch', async t => {
+  const { f, preview, submit, api, state } = await serviceFixture({ TEST_FAIL_UNKNOWN: 'yes' });
+  t.after(() => f.close());
+  const plan = await preview(), taskId = plan.taskId;
+  await submit(plan);
+  const prior = state.provider;
+  state.provider = async (request, context) => {
+    const response = await prior(request, context);
+    return request.url.endsWith('/actions/runs/456') ? Response.json({ ...await response.json(), status: 'completed', conclusion: 'timed_out' }) : response;
+  };
+  assert.equal((await api('reconcile', { taskId })).status, 409);
+  const ns = await f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+  assert.equal(await ns.get(ns.idFromName('connected/v1/' + taskId)).runAlarmCapturingFailure(), 'synthetic unknown write failure');
+  assert.equal((await api('state', { taskId })).json().job.status, 'dispatched');
+  assert.equal(state.dispatches, 1);
+});
+
 test('unstarted initial deploy and lost-dispatch run discovery can recover before permit consumption without replaying executed tasks', async () => {
-  const x = await serviceFixture(), { f, service, input, github, submit, api, state, token, machine } = x;
+  const x = await serviceFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' }), { f, service, input, github, submit, api, state, token, machine } = x;
   try {
     state.dispatchLost = true;
     const first = (await service('plan', { ...input, github, repository: 'owner/repo' })).json();

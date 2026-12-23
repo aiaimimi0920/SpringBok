@@ -44,6 +44,7 @@ GitHub 连接与仓库锁定为原实例，不能用它切换服务或仓库。�
 ## 固定实例的限时机器更新委托
 
 需要用独立 API key 完成首次部署、更新与查询时，使用 [API key 部署](api.md)。
+需要完整管理操作时，使用单独授权的 [管理 API](management-api.md)，不扩大部署 key 或机器委托权限。
 下述 Access Service Token 是另一种固定实例、固定提交、最长 24 小时的较窄委托。
 
 人类管理员的 Access JWT 在验签、issuer/audience 和邮箱名单检查通过后，最长接受

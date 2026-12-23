@@ -51,7 +51,7 @@ test('renderer escapes HTML and code, rejects unsafe links and malformed Markdow
 test('public output is allowlisted and links work at a GitHub project subpath', async () => {
   const out = await temporary(), names = await build(out);
   const forbidden = new RegExp(['<script', 'src="https:', 'href="\\/', Buffer.from('dm1qY3Y2NjZAZ21haWw=', 'base64').toString('utf8'), Buffer.from('eWFtaXl1LmNvbQ==', 'base64').toString('utf8'), 'dc-28f170', 'vault-backup'].join('|'));
-  assert.equal(names.length,11);
+  assert.equal(names.length,12);
   assert.deepEqual((await readdir(out)).sort(),[...names,'style.css','.nojekyll'].sort());
   for (const name of names) {
     const html = await readFile(join(out,name),'utf8');
@@ -75,7 +75,10 @@ test('public output is allowlisted and links work at a GitHub project subpath', 
 
 test('both audiences share references and tested examples', async () => {
   const site = await json('pages/site.json');
-  for (const id of ['api','files','manifest','deployment','cloud-suite','lifecycle','validation']) assert.equal(site.pages.find(p=>p.id===id).source,`ai-docs/${id}.md`);
+  for (const id of ['api','management-api','files','manifest','deployment','cloud-suite','lifecycle','validation']) assert.equal(site.pages.find(p=>p.id===id).source,`ai-docs/${id}.md`);
+  const management = await readFile(resolve(root, 'ai-docs/management-api.md'), 'utf8');
+  for (const text of ['SBA_MANAGEMENT_API', 'proofKey', '24 小时', 'sbm_', 'openManagementClient', '/api/v1/admin/session',
+    'acceptUnverifiedReferences', 'prepareEnrollment', 'delete-reconcile', '不代表线上已启用']) assert.ok(management.includes(text), text);
   const api = await readFile(resolve(root, 'ai-docs/api.md'), 'utf8');
   for (const text of ['SBA_API_ORIGIN', 'SBA_DEPLOYMENT_API', 'ownerActor', 'keySha256', 'issuedAt', 'expiresAt: null', '永久 key', '交给其他 AI', 'executionEnabled', '/api/v1/session', 'x-csrf-token', '不代表线上已启用']) assert.ok(api.includes(text), text);
   for (const file of ['manifest','deployment']) {

@@ -4,7 +4,7 @@
 
 ## 当前任务
 
-**CI-04 · Codex**：精简 Actions 重复检查与报告，保留安全扫描、原生采样窗口及独立执行授权。[触发范围与报告位置](security-quality-baseline.md)已更新。定向合同 115 项、Python 26 项、磁盘与回环并行采样、三份锁审计、actionlint 和 Gitleaks 本地通过。未派发特权集成或部署。后续按实际改动核对 PR 和主干作业，不以固定检查数量判断通过。
+**CI-06 · Codex**：已移除两项历史手动集成入口及其专属合同，保留离线夹具、历史证据校验和现行浏览器检查。定向合同 58 项分平台通过（控制台在 Linux 验证），actionlint 与 Gitleaks 通过。未运行特权集成或部署。按[安全质量基线](security-quality-baseline.md)复核 PR 和主干作业，结果见对应 PR。
 
 ## 1. 产品范围
 

@@ -26,6 +26,6 @@ Dependabot 每周检查 GitHub Actions 和三个 npm 目录；提议更新不等
 ## 权限与复核
 
 - 常规检查默认只读。CodeQL 和 OSV 的报告作业按需获得 `security-events: write`；Pages 发布单独使用 `pages: write` 和 `id-token: write`。执行器的 OIDC 身份不属于普通 PR 测试。
-- `sba-execute*.yml` 是受控应用执行入口，不是测试步骤。手动 Docker/Komodo 集成也需要单独授权；不可为验证文档而派发。
+- `sba-execute*.yml` 是受控应用执行入口，不是测试步骤，不可为验证文档而派发。
 - 变更自动化时运行 `node --test scripts/ci/security-baseline.test.mjs`、固定版本 actionlint 与 Gitleaks，核对精确 PR head 和合并后的 main。仓库文件不能证明分支保护或账号级安全设置已开启。
 - 报告敏感问题按 [SECURITY.md](../SECURITY.md) 处理。已审阅的具体案例见[告警记录](security-remediation.md)，不将旧裁定推广到其他数据流。

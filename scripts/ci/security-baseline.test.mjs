@@ -88,11 +88,9 @@ test("Dependabot tracks Actions with bounded pull requests", () => {
 });
 
 test("browser fonts use bounded official HTTPS transport and trusted apt checksums", () => {
-  for (const name of ['demo-browser', 'test-console-integration']) {
-    const workflow = read(`.github/workflows/${name}.yml`);
-    assert.match(workflow, /run: bash scripts\/ci\/install-browser-fonts\.sh/);
-    assert.doesNotMatch(workflow, /apt-get download|continue-on-error|\|\| true/);
-  }
+  const workflow = read('.github/workflows/demo-browser.yml');
+  assert.match(workflow, /run: bash scripts\/ci\/install-browser-fonts\.sh/);
+  assert.doesNotMatch(workflow, /apt-get download|continue-on-error|\|\| true/);
   const script = read('scripts/ci/install-browser-fonts.sh');
   assert.match(script, /set -euo pipefail/);
   assert.match(script, /apt-cache show --no-all-versions fonts-noto-cjk/);
@@ -105,7 +103,7 @@ test("browser fonts use bounded official HTTPS transport and trusted apt checksu
   assert.ok(script.indexOf("sha256sum --check --strict") < script.indexOf("dpkg-deb --extract"));
   assert.match(script, /fc-list :lang=zh family \| grep -q 'Noto Sans CJK'/);
   assert.doesNotMatch(script, /apt-get download|\|\| true/);
-  assert.match(read('.github/workflows/demo-browser.yml'), /timeout 120s node tests\/browser\/demo.mjs/);
+  assert.match(workflow, /timeout 120s node tests\/browser\/demo.mjs/);
   assert.match(read('tests/browser/demo.mjs'), /page.setDefaultTimeout\(30_000\)/);
 });
 

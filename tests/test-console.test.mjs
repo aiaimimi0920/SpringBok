@@ -133,35 +133,10 @@ test('temporary Core bridge accepts private literal IPv4 only and listens only o
   assert.equal(bridge.address, '127.0.0.1'); assert.ok(bridge.port > 1023); await bridge.close();
 });
 
-test('Mongo diagnostic outputs only fixed categories and numeric IDs, never raw log fields', async () => {
-  const { runInNewContext } = await import('node:vm');
-  const script = readFileSync(new URL('../scripts/test-console/mongo-diagnostic.cjs', import.meta.url), 'utf8');
-  const secret = 'SENSITIVE_TEST_MARKER';
-  const log = Buffer.from(JSON.stringify({ s: 'E', id: 20568, msg: 'Error setting up listener', attr: { error: `Address already in use ${secret}` } }) + '\n' + JSON.stringify({ s: 'I', id: 999, msg: 'Permission denied ' + secret }));
-  let output = '';
-  const files = new Map([['/tmp/mongo-startup.log', log], ['/tmp/mongo-exit', Buffer.from('48\n')]]);
-  const closed = [];
-  const fs = {
-    constants: { O_RDONLY: 0, O_NOFOLLOW: 2, O_NONBLOCK: 4 },
-    openSync(path, flags) {
-      assert.equal(flags, 6);
-      if (!files.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-      return files.get(path);
-    },
-    fstatSync: fd => ({ size: fd.length, isFile: () => true, nlink: 1 }),
-    readSync: (fd, buffer, offset, length, position) => fd.copy(buffer, offset, position, position + length),
-    closeSync: fd => closed.push(fd),
-  };
-  const run = () => runInNewContext(script, { require: () => fs, Buffer, print: text => output = text });
-  run();
-  assert.deepEqual(closed, [...files.values()]);
-  assert.match(output, /exit=48 fatal_count=1 categories=ADDRESS_IN_USE,LISTENER ids=20568/);
-  assert.ok(!output.includes(secret)); assert.ok(!output.includes('PERMISSION'));
-  files.set('/tmp/mongo-exit', Buffer.from('0'.repeat(33))); run(); assert.match(output, /exit=-1 /);
-  fs.fstatSync = () => ({ isFile: () => false });
-  assert.throws(run, /invalid diagnostic file/); assert.equal(closed.at(-1), log);
-  fs.openSync = () => { throw Object.assign(new Error('link'), { code: 'ELOOP' }); };
-  assert.throws(run, { code: 'ELOOP' });
+test('Mongo readiness uses authenticated probes, not shared temporary files or raw container logs', () => {
+  const script = readFileSync(new URL('../scripts/test-console/komodo.sh', import.meta.url), 'utf8');
+  assert.match(script, /admin\.auth\([\s\S]*?admin\.runCommand\(\{ping:1\}\)[\s\S]*?probe\.createIndex\(/);
+  assert.doesNotMatch(script, /mongo-diagnostic|\/tmp\/mongo-(?:startup\.log|exit)|docker\s+logs\b/);
 });
 
 test('privileged integration has only an acknowledged exact-main-SHA manual entry', () => {

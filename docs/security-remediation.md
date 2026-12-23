@@ -7,7 +7,7 @@
 | --- | --- | --- |
 | OSV 31、32 | `tests/cloud` 仍用于现行 Worker。通过 Miniflare 5.20261216.0 更新 `ws` 至 8.23.1，锁定 `semver` 7.8.6；去掉与新依赖树不匹配的旧覆盖。 | 三份锁 `npm audit`、OSV 重扫和 workerd 回归；检查 GHSA-37g9-w4hg-h9qr、GHSA-rfgr-cjwv-66j6 不再命中。 |
 | CodeQL 1 | 本地 demo 仍可执行。直接以禁止跟随链接、非阻塞方式打开账本，检查同一文件描述符；仅 `ENOENT` 可初始化。 | `tests/demo.test.mjs`：普通及悬空链接都拒绝，不破坏目标，失败释放锁。 |
-| CodeQL 2、3 | 旧 Mongo 诊断工具。日志与退出码取消存在性预查；拒绝链接、非普通文件和多硬链接，限制读取量，异常也关闭描述符。 | `tests/test-console.test.mjs`：缺文件、无效类型、链接、超长状态和脱敏输出。无需启动真实容器。 |
+| CodeQL 2、3 | 旧 Mongo 临时诊断工具已无调用者，移除整个脚本（含候选 PR 新报的 33）。实际 M10 使用认证 ping 与索引探针，不读取共享临时日志。 | `tests/test-console.test.mjs` 检验实际脚本的探针与日志边界，保持原 M6/M10 证据。无需启动真实容器。 |
 | CodeQL 4–8 | 本地配置 HTTP 测试不应把可被用户修改的磁盘示例发往网络。改为内存合成双服务配置。 | `tests/config-server.test.mjs`：编译/比较结果、跨源拒绝和请求限制不变；示例由独立测试验证。 |
 | CodeQL 13、14 | 现行节点加入的 `js/file-access-to-http`，不是旧架构遗留。保留协议，补充请求白名单回归，见下。 | `tests/cloud/enrollment.test.mjs` 及 CodeQL 的逐条路径复核。 |
 

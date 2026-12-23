@@ -14,7 +14,9 @@
 | keySha256 | 完整客户端 key 的 UTF-8 SHA-256，包括 `sbm_` 前缀 |
 | proofKey | 独立生成的 32 字节随机值，仅服务端持有，用于会话和确认签名 |
 | issuedAt | 已生效的正整数 Unix 毫秒 |
-| expiresAt | 未来的整数 Unix 毫秒，距 issuedAt 最多 24 小时，不接受永久授权 |
+| expiresAt | `null` 表示永久授权，不自动过期；限时授权使用未来的安全整数 Unix 毫秒，距 issuedAt 最多 24 小时 |
+
+永久授权在 `SBA_MANAGEMENT_API` 中显式写 `"expiresAt": null`。省略字段、字符串 `"null"` 和 `0` 均无效。会话的 `authentication.expiresAt` 和 Node 客户端的 `api.expiresAt` 都返回 `null`，重启后无需续期。已有的限时授权不会自动转为永久。切换授权期限后要重新获取会话和操作确认；永久授权不会延长部署计划的两分钟确认窗口。
 
 前三项是互不相同的 64 位小写十六进制字符串。客户端 key 是 `sbm_` 拼接另一个独立的 32 字节安全随机值的小写十六进制。不要复用部署 key 的随机值。移除 secret 或轮换为新的密钥对可撤销后续访问，不取消已受理任务。原 `sbk_` 和 Access 机器委托都不能调用此入口。
 

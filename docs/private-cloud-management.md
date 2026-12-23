@@ -37,7 +37,7 @@ grant，不依赖 Access JWT。`expiresAt: null` 明确表示永久 key；限时
 全部权限，不开放连接写入、删除、修复和恢复。配置授权、线上启用与业务验收分别核实。
 
 同一独立 API origin 的 `/api/v1/admin` 使用另一份默认关闭的 `SBA_MANAGEMENT_API`，
-固定 owner，最长 24 小时。它复用管理站的业务处理器，不复用 Access 身份、不开放静态资产。
+固定 owner，`expiresAt: null` 表示永久授权，限时授权最长 24 小时。它复用管理站的业务处理器，不复用 Access 身份、不开放静态资产。
 完整授权边界、调用清单和客户端示例见 [管理 API](../ai-docs/management-api.md)。
 
 ## 固定操作与持久化

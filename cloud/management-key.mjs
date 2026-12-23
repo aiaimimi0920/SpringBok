@@ -27,7 +27,7 @@ function allowed(method, route) {
   return routes.GET.includes(parts.join('/'));
 }
 
-// Separate short-lived server grant. Never interpret an existing deployment key as an administrator.
+// Separate server grant. Never interpret an existing deployment key as an administrator.
 function managementGrant(env) {
   const origin = env.SBA_API_ORIGIN, admin = env.ADMIN_ORIGIN;
   for (const value of [origin, admin]) {
@@ -44,8 +44,9 @@ function managementGrant(env) {
   const fields = [grant.ownerActor, grant.keySha256, grant.proofKey];
   requireSba(fields.every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) && new Set(fields).size === fields.length);
   const now = Date.now();
-  requireSba(Number.isSafeInteger(grant.issuedAt) && grant.issuedAt > 0 && grant.issuedAt <= now &&
-    Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > now && grant.expiresAt - grant.issuedAt <= 86400000);
+  requireSba(Number.isSafeInteger(grant.issuedAt) && grant.issuedAt > 0 && grant.issuedAt <= now);
+  requireSba(grant.expiresAt === null || (Number.isSafeInteger(grant.expiresAt) &&
+    grant.expiresAt > now && grant.expiresAt - grant.issuedAt <= 86400000));
   return { grant, origin };
 }
 

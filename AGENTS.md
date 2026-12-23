@@ -75,3 +75,5 @@ Validate changed automation with the repository contracts, actionlint and
 Gitleaks. Review and test an exact PR head before merge, then check main. Do not
 claim application tests, builds, vulnerability-lock coverage, or deployment
 verification when the corresponding product files do not exist.
+
+高效执行要求：同轮并发读取子任务关联源码、文档与测试，成批完成当前子任务的完整代码与双入口文档同步后，先用聚焦单测与类型检查排错，收口时统一执行一次 `node --test pages/docs.test.mjs` 与静态站点构建，避免微步循环重跑全套门禁或高频轮询终端。

@@ -1,7 +1,6 @@
 # 品牌密钥与账户资源目录（UI-03）
 
-用户确认范围：Cloudflare 账户、Workers、D1、KV、R2，以及 GitHub 可访问仓库。
-云资源页以品牌凭据为入口，不再以 D1/KV/R2 类型作为添加入口；不增加其他云厂商。
+`/resources` 从 Cloudflare 或 GitHub 账号读取清单。这里的“添加资源”保存账号连接，不是创建数据库。若要直接绑定指定仓库，使用[连接设置](deployment-connections-testing.md)。
 
 ## 用户流程
 
@@ -27,13 +26,10 @@
 - 保留 `/api/admin/connections` 与 `/api/admin/resources` 的原鉴权、同源、CSRF、机器
   身份拒绝及 query 拒绝。新增 `connect`、`use-repository`、只读 `inventory` 请求；
   inventory 使用 POST 携带严格字段和 CSRF，但不改变 Vault 记录或资源 revision。
-- 复用现有 ConnectionVault/AES-GCM，旧记录 target/AAD 不变，无新 DO 或密钥轮换。
+- 凭据由 ConnectionVault 加密保管。账号凭据轮换与保险库密钥轮换是不同操作，见[连接与资源](deployment-connections-plan.md)。
   Cloudflare 多账户原子保存；请求 ID + digest 幂等，超过 32 连接容量整批失败，
   不隐式保存半批。指定 Account ID 是显式限缩范围，不伪装成自动发现全部账户。
-- GitHub 账户级 target 以 `@login` 区别旧 `owner/repository`，不会直接进入旧部署选择。
-  用户显式选仓库后重新验证仓库及 Actions 读取，派生固定仓库子连接。子连接绑定
-  parentId/parentRevision，父停用或修订后不接受新的资源/部署授权；已批准任务沿用
-  既有在途授权规则，不把停用解释为撤销已签发执行许可。
+- GitHub 账号连接的 target 是 `@login`，仓库连接是 `owner/repository`。服务页可以直接用账号连接发现仓库；资源页显式选用仓库时才派生子连接。子连接与父连接版本关联，变更后以当前快照的 `deploymentAvailable` 为准。停用不是撤销已签发的许可。
 - Cloudflare 目录与部署登记分离。“用于部署”重新读取对应页，服务端仍只接受五分钟
   内观察到的资源 ID。后台查看目录不会更改已审阅计划中的 resource revision。
   当前登记容量 128；超额明确失败，不删除旧资源或历史任务。

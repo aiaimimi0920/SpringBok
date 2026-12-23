@@ -9,7 +9,7 @@ node pages/check-example.mjs
 node --test pages/docs.test.mjs
 ```
 
-检查自己的接入目录时，可提供应用仓库路径。检查只读取 manifest、deployment 与入口，不代表发布脚本或云权限已验证。
+检查自己的应用时，传入包含 `.sba` 的仓库根目录。检查器校验两份声明的版本、字段与秘密名称是否一致，并确认入口是 `.sba` 内的普通文件。它不运行脚本，也不验证云权限。只有内置示例还会校验 `request.json` 和示范失败回执。
 
 ```sh
 node pages/check-example.mjs /absolute/path/to/your-service
@@ -34,16 +34,20 @@ GitHub run、源码传输和许可阶段；源码上游仅补充 HTTP 状态与 
 源码读取失败不消费部署许可；Actions 失败本身也不是应用执行回执。保留任务和锁，
 不要重跑旧 run 或将其写成部署成功，恢复必须独立核实任务身份与许可状态。
 
-## 许可前升级恢复
+## 提交没有得到预期结果怎么办？
 
-同实例 update 的任务在从未发放许可、已绑定 run ID 时可进入“恢复升级”确认。
-这不代表任意等待中的任务都能恢复：计划与提交均重新核对 GitHub 的精确执行器、
-请求摘要、run attempt=1，以及 failure/cancelled/timed_out 终态。
-owner、CSRF 和两分钟确认绑定原 task/run/digest；其他用户或过期确认不得执行。
-提交原子保留旧 job 与证明，再仅发起一次新的 Actions run。原 task ID、请求、应用版本、
-配置、资源和账户锁不变；旧 run 不再获得许可。旧执行保留为 not-executed，不能当作应用结果。
-每任务最多三次显式恢复；首次 deploy、已发放许可、无 run ID 的不确定派发均不支持。
-派发响应丢失后保留 dispatch-unknown，不自动重试。恢复接口不修改扫描策略或业务数据。
+先保存原 `taskId`，用 `state` 查任务，用 `service-state` 查实例。根据服务端返回的状态选择下一步，不要换 ID 再提交。
+
+| 看到的状态 | 可以做什么 | 不能据此推断什么 |
+| --- | --- | --- |
+| `preparation-unconfirmed` 且 `canResume` | 管理站或管理 API 可申请 `resume-plan`，核对后再 `resume-submit` | 尚未初始化不等于账号空闲，也不保证可以继续创建资源 |
+| `dispatch-unknown`，没有 run ID | 对原任务调用 `reconcile`，查找唯一匹配的运行 | 没收到派发响应不等于 GitHub 没有收到请求 |
+| `canRestart` | 申请 `restart-plan`，待服务端核对 GitHub 终态后再决定是否确认 | 按钮可见不证明运行已结束，更不是重跑已执行任务的许可 |
+| 已发放许可或已有结果 | 核对原运行、认证回执与实际资源；符合条件时另行审阅验证或修复计划 | `unknown`、超时或 CI 失败都不能证明没有副作用 |
+
+重新派发只适用于当前实例头、未发许可且无结果的任务。计划与提交都核对执行器、请求摘要、当前 run 的 `run_attempt=1` 以及 `failure`、`cancelled` 或 `timed_out` 终态。确认有效期两分钟，每个任务最多重新派发三次，沿用原版本、资源和占用，不允许旧 run 再领许可。
+
+[部署 key](api.md) 仅能重新派发 `deploy` 和 `update`；管理站和 [管理 API](management-api.md) 还可处理 `preview`、`destroy-preview`、`repair`。独立 `verify` 不走此流程。具体准备条件见[生命周期](lifecycle.md)。
 
 ## 常见误区
 

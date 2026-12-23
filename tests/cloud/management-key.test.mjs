@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { adminFixture, origin as adminOrigin, issuer } from './admin-fixture.mjs';
 import { serviceFixture } from './service-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
@@ -48,6 +49,17 @@ async function fixture(t, factory = adminFixture, flags = {}) {
   };
   return { ...result, f, grant, call, ok, getSession: session };
 }
+
+test('shared API guides cover deployment operations advertised by the management session', async t => {
+  const { getSession } = await fixture(t);
+  const { routes } = await getSession();
+  const guide = name => readFile(new URL(`../../ai-docs/${name}.md`, import.meta.url), 'utf8');
+  const [deployment, management] = await Promise.all([guide('api'), guide('management-api')]);
+  const shared = [...deployment.matchAll(/^\| POST \/api\/v1(\/deployments\/[a-z-]+) \|/gm)].map(match => match[1]);
+  const extra = management.split('\n').filter(line => line.startsWith('| /deployments/'))
+    .flatMap(line => line.split('|')[1].trim().split('、'));
+  assert.deepEqual(new Set([...shared, ...extra]), new Set(routes.POST.filter(route => route.startsWith('/deployments/'))));
+});
 
 test('management grants are explicit, independently revocable and cannot share browser, runner or deployment identities', async t => {
   const { f, grant, call, getSession } = await fixture(t, serviceFixture);

@@ -1,11 +1,10 @@
-# M06 / M02-S02 / M03-S02 / M04-S02：鉴权四指标上报与独立最新快照
+# 节点遥测：样本版本、鉴权与最新快照
 
-任务日期：2026-10-05；负责人：主 AI；基线 `31bf919ae905d3eda2b460e2f2a14c432c36ebde`。
-总入口：[开发计划](development-plan.md)；前置：[CPU 采集](cpu-collection.md)、[心跳](node-heartbeat.md)、[存储设计](storage-architecture.md)。
+`cloud/telemetry-contract.mjs` 依据 `sampleVersion` 严格校验字段。缺省只传 [CPU](cpu-collection.md)；v2 增加[内存](memory-collection.md)，v3 再加[磁盘](disk-collection.md)，v4 再加[网络](network-collection.md)。这是样本版本，不是 HTTP 路径或安装包版本。下文各阶段适配与实测记录仅适用于当时的版本。
 
 ## 范围与权威边界
 
-M06 最初实现 CPU 最小上报/查询链；M02-S02 后续增加版本化内存，不是全部监控平台。`NodeTelemetry` 是独立 SQLite Durable Object，名称 `telemetry/v1/<ownerId>/<nodeId>/<enrollmentId>`；仅保存一个会话和一份最新样本，没有历史、离线磁盘队列或任务记录。M06 Wrangler 仅追加类迁移，M02-S02 不改变 binding/迁移；功能默认关闭，D1/KV/R2 未接入，也没有创建真实 Cloudflare 资源。
+`NodeTelemetry` 是独立 SQLite Durable Object，名称 `telemetry/v1/<ownerId>/<nodeId>/<enrollmentId>`；仅保存一个会话和一份最新样本，没有历史、离线磁盘队列或任务记录。模板默认关闭。它与[心跳](node-heartbeat.md)和[任务存储](storage-architecture.md)分离。
 
 公网 `POST /node/v2/telemetry/observe/<ownerId>/<nodeId>/<enrollmentId>/{read,start,sample}` 必须先经 NodeMailbox 的最终事务验证 joined/observe/token/enrollment。它返回严格内部授权上下文后结束事务和并发 block，Worker 才转发指标。Telemetry 再检查 binding/DO ID/不可变持久身份/schema。上下文不是密码学 capability，可信 Worker/DO 是边界，不对恶意节点的采样真实性作证明，也不提供绕过鉴权的 HTTP 或内部浏览器入口。
 
@@ -14,7 +13,7 @@ M06 最初实现 CPU 最小上报/查询链；M02-S02 后续增加版本化内�
 ## 会话、限量与时间
 
 - 协议版本 2，模式 `node-telemetry-only`，CPU payload 固定 `springbok-cpu/v1`。严格字段/status/reason/null、单位和 0–100% 口径，不支持任意 metric、文件路径、日志或环境变量。`linux-proc-stat` 不证明运行位置是用户宿主。
-- telemetry 请求严格 UTF-8 JSON，declared length 和实际流均最多 8 KiB，读取 deadline 5 秒；其他旧入口仍 2 KiB。记录最大一份最新样本和一份会话，不无限追加 receipt。
+- telemetry 请求严格 UTF-8 JSON，声明长度和实际流均最多 8 KiB，读取限时 5 秒。`cloud/worker.mjs` 的通用读取器默认 2 KiB；有独立上限的部署、连接和遥测请求不套用默认值。
 - read 返回 generation；start 使用随机 bootId 和 previousGeneration CAS。丢响应只重送同输入，不重新读代次夺取会话；旧代次即使高序号也拒绝。start 保留旧 latest，因此换 boot 不绕过 30 秒最小成功接收间隔。
 - `receivedAt` 由 Telemetry 同事务首次成功持久接收生成。写前失败无接收；写后丢 ack 精确重送全规范化 payload，返回原时间。相同 key 改 payload 拒绝；latest 已被覆盖的旧样本拒绝，不拿新回执冒充旧成功，不倒写。
 - 保留客户端 `sampledAt` 与实际 CPU `intervalMs`，云端新鲜度仅看 `receivedAt`；90 秒陈旧。采集未知/不可用与新鲜度分开，数值 0 有效，null 不假绿；云时钟回退为未知/拒绝写入。

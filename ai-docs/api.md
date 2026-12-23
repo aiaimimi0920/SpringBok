@@ -67,12 +67,13 @@ AI 从文件读取 `apiKey` 到内存，只在该精确 HTTPS origin 的 Authori
 密钥提供技术权限，不替代用户对具体服务、版本、目标及部署/更新操作的业务授权。
 AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先查询，UNKNOWN 不重放。
 更新时必须从当前服务快照取得 `instance.id` 和 `previousTaskId`，不能猜测或复用旧 head。
-下表和后续流程是实际调用合同；不要尝试连接写入、删除或恢复等未开放接口。
+只使用下表列出的接口。`restart-*` 限于许可前重新派发，不包含 `resume-*` 准备恢复或连接写入、删除、修复。
 
 ## 可用接口
 
 | 方法与路径 | 输入或用途 |
 | --- | --- |
+| GET /api/v1/session | 获取当前授权的 owner、期限与 CSRF 凭据 |
 | GET /api/v1/connections | 当前 owner 的公开连接快照，无凭据 |
 | GET /api/v1/resources | 当前 owner 的资源登记快照 |
 | GET /api/v1/deployments | 返回 `tasks` 与 `executionEnabled`。`tasks` 按登记顺序从新到旧，每项只有 `taskId` 和 `createdAt`（Unix 毫秒）；查看任务详情用 `state` |
@@ -104,7 +105,7 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
    的隔离 preview 动作。v2 由声明创建资源，resources 为空对象；v1 绑定已登记资源。
    v1 资源登记的 checkedAt 必须在五分钟内，计划和首次提交均检查；过期返回
    `resource-listing-expired`。GET 快照不刷新登记，available 也不代表新鲜度。须在管理站
-   重新发现并登记，再取当前引用；API key 不能自行刷新登记或绕过时效。
+   或用另行授权的管理 API 重新发现并登记，再取当前引用；部署 key 不能自行刷新登记或绕过时效。
    其他账号用 accounts，域名用 domains，业务秘密用 applicationSecrets，初始化管理员
    用 administrator；均沿用管理站合同，仅传引用与公开值，不能传明文秘密。
 4. 按实际授权审阅返回的账号、目标、资源、固定应用与执行器及公开配置；
@@ -124,7 +125,7 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 Run 进入终态失败（`failure` / `cancelled` / `timed_out`）后，可经 `restart-plan` 取得
 两分钟签名确认并调用 `restart-submit`（不回传 `instance` 字段）为同一不可变任务重新派发
 （最多 3 次，旧 `runId` 永久隔离）。已领取许可或已产出结果的 UNKNOWN、准备失败、冲突与
-`preview` / `destroy-preview` / `repair` 恢复仍走管理站流程，此 key 不授予绕过锁或应用
+`preview` / `destroy-preview` / `repair` 的处理方式见[排错指南](validation.md)。此 key 不授予绕过锁或应用
 修复权限。应用字段与执行结果见 [部署声明](deployment.md)和
 [请求与生命周期](lifecycle.md)。
 

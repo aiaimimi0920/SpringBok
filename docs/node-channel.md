@@ -60,24 +60,8 @@ node scripts/node-channel.mjs --credential <private-execute-file> --expected-ori
 
 ## 验证与限制
 
-证据根为 `C:/Users/Public/nas_home/AI/GameEditor/linshi/springbok-node-channel-20261005/`。使用固定 Node.js 24.18.1/Chromium Docker 镜像、相同 lockfile 的只读依赖、tmpfs 私有状态；源码副本按 LF 核对，不改 Windows Git 换行配置或历史 evidence。Windows Node.js 22.22.2 只验证跨平台契约。
+- `tests/node-channel-contract.test.mjs` 与 `tests/node-credentials.test.mjs` 校验协议和凭据边界。
+- `tests/cloud/node-channel.test.mjs` 通过合成 Access 身份、本地 workerd 和持久化账本验证领取、回执、竞争、角色隔离和丢失响应；注入的传输不是外部 HTTPS 或真实多机验收。
+- [安装后常驻入口](node-daemon.md)保留桥接账本的写前记录和恢复语义。仅明确的暂时网络错误和选定 HTTP 错误允许退避；协议、身份和账本错误不会因重试变成成功。
 
-新增 workerd 测试直接通过 Access 合成 session、真实目录/加入、原私有文件、真实桥和 SQLite 走管理员提交→单节点领取→持久 result→云回执；覆盖双节点/双 owner/同 requestId 不串、错 enrollment 不消费、角色隔离、8 路竞争、严格请求/回执、丢 delivery/ack、ack 写失败、intent-only/晚到 observed→unknown、零后续 poll、独立开关、旧 schema/损坏库及非法计划/CLI origin。fetcher 注入 Miniflare dispatchFetch，不是外部 HTTPS/TLS 或真实服务器实测；模拟 307 仅验证 redirect:error 和拒绝行为。
-
-第一轮 8 项中 7 通过，1 失败是测试关闭管理员后漏恢复该开关，后续创建节点被正确返回 503；修正测试状态，不放宽生产门禁。原日志 `snapshot/.tmp/linux-channel-first.log` 保留。
-
-| 检查 | 实际结果与证据 |
-| --- | --- |
-| Windows `node --test tests/node-channel-contract.test.mjs tests/node-credentials.test.mjs tests/cloud-admin-boundary.test.mjs` | Node.js 22.22.2，7/7，0 失败/跳过 |
-| Linux 新通道 `node --test tests/cloud/node-channel.test.mjs` | 8/8，0 失败/跳过；`snapshot/.tmp/linux-channel-final.log`，已核对源码哈希并复用 |
-| Linux 全量契约 `node --test tests/*.test.mjs scripts/ci/security-baseline.test.mjs` | 186/186，0 失败/跳过；`snapshot/.tmp/linux-unit-final.log`，197 个 tracked 文件与快照一致 |
-| Linux 完整 Worker `npm test --prefix tests/cloud` | 本轮重新执行 42/42，0 失败/跳过；`snapshot/.tmp/linux-cloud-resume.log` |
-| 旧凭据导出失败点独立复核 | 原代码、原 5 秒超时和断言下 1/1；`snapshot/.tmp/linux-focused-resume.log` |
-
-原完整 Worker 日志 `linux-cloud-final.log` 实为 41/42，不能按文件名中的 final 推定成功：旧凭据 CLI 子进程 `status=null`，确切终止原因未保留；本轮未改产品或测试门禁，聚焦及完整复跑通过。恢复运行时曾缺少 `cloud/node_modules` 挂载，以及 PowerShell 将 npm notice 误判为终止错误，修正仅临时测试装配与日志包装。未改 UI，本地不重复浏览器场景；精确 PR/main 的既有浏览器 CI 另记回执。
-
-主 AI 完成源码与调用点审阅；独立审查代理因上游 503 未能运行，不计为独立审查通过。UTF-8/哈希/文档、安全工具与精确提交/PR/main 检查记录在开发计划和交付回执，不预报尚未执行的成功。
-
-后续 N07-S01 已增加 [安装后常驻入口](node-daemon.md)：保持本页 bridge 的持久化语义，传输层仅将明确的暂时网络/选定 HTTP 错误分类为可退避重试；协议、身份和本地 journal 错误仍停止。下列未验证项及上述数字是 N01-S02 交付时记录，当前进度以总计划和 N07-S01 回执为准。
-
-未验证：真实 Cloudflare/Access、资源限额、多服务器网络、原生 CLI 的外部 HTTPS、发行安装/不同账户权限、常驻/心跳、轮换/撤销、指标与业务部署。没有配置真实账号、购买资源、执行远程安装、生产迁移或删除业务数据。CodeQL 对私有文件/本地 receipt 到独立固定控制面的必要协议数据流须按最新 SARIF 实际审阅，不 suppress/dismiss，不把扫描成功称零漏洞。
+外部 TLS、真实多机隔离、凭据轮换与业务部署需另验。节点加入和控制通道使用不同授权；[加入告警的裁定](security-remediation.md)不适用于其他数据流。

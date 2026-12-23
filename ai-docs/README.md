@@ -4,7 +4,7 @@
 
 ## 先理解职责
 
-SpringBok 是 Cloudflare Workers 上的部署控制平台。当前代码提供：连接 GitHub 与 Cloudflare、选择服务固定提交、配置资源和域名、预览、确认、执行、收集回执，以及同实例更新、隔离预升级和显式修复。NAccount 已有真实部署、后台修复与管理员登录验收；不能据此声称隔离预升级或任意生产数据迁移已通过真实验收。平台持久任务使用 SQLite Durable Object。
+SpringBok 在 Cloudflare Workers 上生成部署计划，把确认后的任务保存在 SQLite Durable Object 中，由固定的 GitHub Actions 执行器运行应用入口。接入时要分别验证首次部署、同实例升级、隔离预升级与清理；一项操作的回执不能替代其他操作的验收。
 
 应用负责构建、部署、备份、迁移、业务验证与真实失败判断。SpringBok 不会替应用推断数据库结构，不提供任意应用自动适配，也不会把 HTTP 200 或 CI 绿色自动当成业务成功。
 

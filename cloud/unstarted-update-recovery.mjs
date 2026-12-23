@@ -5,6 +5,7 @@ import { signSession, sameProof } from './access.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 import { serviceSummary } from './service-instance.mjs';
 
+// 这里只判断能否申请重派；实际动作用原计划确定，授权范围和 GitHub 终态在计划、提交时分别核对。
 export const canRestartUpdate = (plan, job) => !plan.verificationOf &&
   ['deploy', 'update', 'preview', 'destroy-preview', 'repair'].includes(plan.operation?.action ?? 'deploy') &&
   ['dispatched', 'unknown'].includes(job?.status) && Number.isSafeInteger(job.runId) && job.runId > 0 &&

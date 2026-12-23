@@ -1,93 +1,31 @@
-# 私有云管理页：普通 Workers + Static Assets
+# 管理站与机器访问
 
-本切片延续现有Worker/SQLite DO/Node桥，增加同源管理页与服务器端Cloudflare Access
-身份检查。使用普通Workers & Pages产品，不使用Containers、Workers for Platforms、
-多租户平台或Sites。**代码测试不等于已创建Access应用/已启用真实身份或已部署PC2**。
+先按调用者选择入口，再检查对应业务开关。`cloud/worker.mjs` 优先截获 `/api/v1`，随后处理执行器和节点请求；管理站的静态文件与 `/api/admin` 由 `cloud/admin.mjs` 处理。鉴权失败不能切换身份重试。
 
-页面显示持久任务与节点四阶段回执，并可确认一次固定fixture-cycle。该测试覆盖
-部署v1、更新v2、受控失败、回滚v1及卷证据；真实Gateway/Platform/AssetLibrary/
-Rauthy/可选Crow仍按owned-service-deployment.md逐项接入，不能把fixture当最终交付。
+| 调用者 | 地址与身份 | 权限边界 |
+| --- | --- | --- |
+| 浏览器管理员 | `ADMIN_ORIGIN`，Cloudflare Access 人类 JWT | 管理页和 `/api/admin`；仅允许配置的管理员 |
+| 部署脚本 | `SBA_API_ORIGIN` 的 `/api/v1`，`sbk_` | 已有连接上的计划、提交、核对、验证以及未领取许可的 deploy/update 重派；不能写连接或继续准备 |
+| 管理脚本 | 同一 API origin 的 `/api/v1/admin`，独立 `sbm_` | 管理站业务操作，不提供静态文件、浏览器身份或机器专属恢复 |
+| Access 机器委托 | `ADMIN_ORIGIN`，已验签机器 JWT 和服务端批准 | `automationRoute` 按固定策略或指定实例限制路径，不是通用管理员 |
 
-## 默认拒绝与身份边界
+两类 key 都支持显式 `expiresAt: null` 的永久授权。仅在选择限时时，部署 key 最长 90 天，管理 key 最长 24 小时。撤销授权不取消已受理的任务。配置、会话、CSRF 和请求示例分别见[部署 API](../ai-docs/api.md)、[管理 API](../ai-docs/management-api.md)；[机器委托](../ai-docs/integration.md)另有期限，不继承永久授权。
 
-默认ENABLE_ADMIN=no、ADMIN_EMAILS=[]；缺配置不能进入页面或管理API。
-所有静态资产先经过Worker（assets.run_worker_first=true），不是隐藏URL。
-启用需要ADMIN_ORIGIN精确HTTPS origin、ACCESS_ISSUER精确团队cloudflareaccess.com
-HTTPS地址、ACCESS_AUD应用64hex audience、ADMIN_EMAILS仅一个已明确允许的小写邮箱。
-本阶段没有多管理员编辑功能；未来扩名单必须另行明确授权，不能通过前端输入添加。
+## 浏览器身份与资源
 
-Worker使用锁定jose6.3.1（MIT，官方npm包）验证RS256签名、固定issuer/audience、
-exp/iat/nbf与app类型；必须有可信签名的sub/email，邮箱符合服务端名单才授权。
-不信任自报email/actor、仅一个Access邮件头、URL携带身份或浏览器localStorage。
-服务 token 不会替代人的身份。Token 最多 8KiB；已验签且匹配管理员邮箱的人的 Access JWT 最长 30 天，机器 JWT 与显式机器委托仍分别最长 24 小时。此上限不会自动修改 Cloudflare Access 的会话策略，也不代表仅连接 WARP 即可免认证。较长会话会延长令牌泄露后的可用窗口。
-JWKS只从固定团队/cdn-cgi/access/certs获取，3秒/64KiB限制，不跟随重定向，
-不接收JWT提供的jku作为地址。公钥缓存最多5分钟，未知kid有30秒冷却；网络故障在
-无有效缓存时拒绝。有效Access会话/缓存的撤销不是瞬时发生，不能宣称即时全局登出。
+- 仓库模板默认 `ENABLE_ADMIN=no`、`ADMIN_EMAILS=[]`。启用浏览器管理需要 `ENABLE_ADMIN=yes`、精确 HTTPS `ADMIN_ORIGIN`、团队 `ACCESS_ISSUER`、应用 `ACCESS_AUD`（64 位小写十六进制）和只含一个小写邮箱的 `ADMIN_EMAILS` JSON 数组。管理域的页面和 API 均应受 Access 保护。
+- `cloud/access.mjs` 只信任经 RS256 验签的 `cf-access-jwt-assertion`，校验发行者、受众、类型、时间和主体。人类 JWT 最长 30 天，机器 JWT 与显式机器委托分别最长 24 小时。该上限不改变 Access 自身策略。Cookie、邮箱头、WARP 连接都不能单独证明身份。
+- JWKS 仅取自固定团队的 `/cdn-cgi/access/certs`，不跟随重定向，限制 3 秒和 64 KiB。缓存最长 5 分钟，未知 kid 有 30 秒冷却；无有效密钥时拒绝访问。不能保证全局即时登出。
+- `assets.run_worker_first` 让静态资产也经过 Worker。`/` 与 `/services` 映射到服务页，旧固定任务和目录在 `/history`。具体路由和操作见[手测指南](deployment-connections-testing.md)。`cloud/wrangler.jsonc` 是默认模板，不是线上配置或账单承诺。
 
-管理员模式关闭旧/control测试令牌入口。浏览器静态包、API响应、日志和本地存储
-不包含CONTROL_TOKEN/NODE_TOKEN/JWT；前端仅拿会话绑定的CSRF和短期确认凭据。
-节点/node/poll、/node/report仍用独立NODE_TOKEN，不能管理页面、准备或提交任务。
+## 写操作边界
 
-### 独立 API key 部署入口
+管理请求的 owner 由服务端身份决定。POST 需要同源 JSON 与会话绑定的 CSRF；计划类操作还要核对确认摘要、期限及最新状态。不能将某一入口的签名交给另一入口。服务页会刷新活动任务状态，读失败或切页不代表写入回滚。
 
-`/api/v1` 使用 [API key 共享参考](../ai-docs/api.md) 中的独立 HTTPS origin 与固定 owner
-grant，不依赖 Access JWT。`expiresAt: null` 明确表示永久 key；限时 grant 仍最长 90 天。
-两者都可通过移除服务端授权或轮换 hash 撤销。缺配置默认拒绝；管理 origin、管理静态页和
-`/api/admin` 的 Access 边界保持。它与固定实例的 Access 机器委托分开，不继承管理站
-全部权限，不开放连接写入、删除、修复和恢复。配置授权、线上启用与业务验收分别核实。
+`/api/admin/state` 提供会话、开关和旧测试状态。`/api/admin/preview` 与 `/submit`（同一前缀）只处理固定 fixture-cycle；连接驱动的服务部署使用 `/api/admin/deployments/*`。`/node/poll`、`/node/report` 是独立测试协议，不能替代节点 v2 加入和角色凭据。管理员模式不再接受旧 `/control` 测试令牌入口。
 
-同一独立 API origin 的 `/api/v1/admin` 使用另一份默认关闭的 `SBA_MANAGEMENT_API`，
-固定 owner，`expiresAt: null` 表示永久授权，限时授权最长 24 小时。它复用管理站的业务处理器，不复用 Access 身份、不开放静态资产。
-完整授权边界、调用清单和客户端示例见 [管理 API](../ai-docs/management-api.md)。
+上线前分别核实 Access 外围规则、未授权访问拒绝、正确身份访问、API 和 runner 域隔离、节点路径认证及各业务开关；不得用广泛 Bypass 代替配置。不要覆盖既有 DO、迁移、域名或密钥。控制面发布、真实登录与业务验收分别记录。
 
-## 固定操作与持久化
+## 本地验证
 
-GET /api/admin/state读取记录；POST /api/admin/preview只计算计划、不写任务或审计。
-POST /api/admin/submit要求同源JSON、会话+origin绑定CSRF、两分钟内的确认凭据。
-确认以当前Access会话派生HMAC，绑定操作者、origin、请求ID、节点、操作、配置摘要、
-revision和期限；不用新增持久签名secret。换会话、改计划、过期或状态变化都会拒绝。
-
-DO在同一SQLite事务写入任务和管理员subject的稳定散列。客户端不提供actor。
-同ID同输入同操作者重试不增加任务；不同身份/输入冲突拒绝。固定fixture生命周期
-只允许一次，不给已用节点开启无界重跑。未知任务继续阻断，页面刷新不会重发部署。
-已有A/B领取一次、过期unknown、节点回报重试和持久日志语义保留。
-
-页面显示明确联调范围，原生dialog支持取消/Escape/返回；过期确认自动撤销。
-迟到preview不覆盖新页面；提交中禁双击，响应不确定时要求先刷新记录，不自动再发。
-刷新身份失败清空旧视图，离页清空内存；无自动轮询/下载/外部脚本/分析统计。
-
-## 实际配置仍需的明确步骤
-
-1. 选择已允许的管理域名，确认ADMIN_ORIGIN；核实Access团队issuer与该应用AUD。
-2. 用户确认唯一管理员邮箱，并批准创建/配置Access应用和只允许该身份的策略。
-   页面及全部管理API必须在策略保护下；不能给它们设Bypass。
-3. 节点入口必须能以NODE_TOKEN访问而无需浏览器登录。可由单独节点hostname映射到
-   同一个Worker，管理hostname整体受Access保护；或采用经过独立检查的精确/node/*
-   Access层路径配置。任何例外只影响Access外围，Worker节点鉴权不可关闭。
-   本切片未创建任何hostname/路由/Access策略，模拟测试不验证真实外围策略部署。
-4. 后端配置名单/issuer/AUD等，按已授权安全流程注入节点secret；不把管理token交给
-   浏览器，不扩大Wrangler OAuth范围或自动购买计划。ENABLE_ADMIN与fixture/node开关
-   分别检查，默认关闭不表示已接入。
-5. 实际核验未登录/错误账户访问静态文件和API均失败，允许账户能打开页、确认固定
-   任务；PC2能独立领取与回报，并验证云端/节点重启。然后才报告真实链路验收。
-
-旧/control调用者在启用管理员模式后必须停止使用；Node A/B路径与协议无需变化。
-Worker新增admin_audit表保留既有mailbox，不覆盖记录。不能通过删DO/删日志解除unknown。
-采用run_worker_first后静态请求也调用Worker，受现有CPU/请求计费影响，不承诺零费用或
-账单硬上限；本改动没有改变账户计划或部署配置中的10ms CPU限制。
-
-## 验证及来源
-
-cloud/package-lock.json锁运行依赖；tests/cloud锁本地workerd与测试专用esbuild。
-本地实际workerd/SQLite用临时RSA合成身份、固定模拟JWKS测试所有资产/API权限、
-错误签名/算法/issuer/aud/邮箱/期限、CSRF、篡改与过期确认、重复提交、重启、节点
-角色分离；不请求真实Access账户。浏览器CI在实际workerd上测试取消/返回/刷新竞争、
-双击、持久回显、390px布局，截图文件名标明synthetic。没有当前真实Access登录证据。
-
-运行前分别npm ci --ignore-scripts --prefix cloud与--prefix tests/cloud；
-npm test --prefix tests/cloud。原普通Node合同继续运行，不要求安装Worker认证依赖。
-
-官方依据：
-- https://developers.cloudflare.com/workers/static-assets/routing/worker-script/
-- https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/
-- https://github.com/panva/jose
+在仓库根目录安装 `cloud`、`tests/cloud` 的锁定依赖后执行 `npm test --prefix tests/cloud`。`admin.test.mjs`、`admin-service-token.test.mjs`、`deployment-key.test.mjs` 与 `management-key.test.mjs` 使用本地 workerd 和合成身份，不能证明线上 Access 配置。浏览器回归见 `.github/workflows/demo-browser.yml`。

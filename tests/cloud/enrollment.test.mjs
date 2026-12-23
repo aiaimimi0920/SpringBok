@@ -108,6 +108,11 @@ test('every cross-DO interruption and lost acknowledgement recovers only the ori
       assert.equal((await f.call('/api/admin/enrollments/reconcile', { ...access, body: { serverId: target.id, enrollmentId: grant.enrollmentId } })).status, 200);
       let drop = stage === 'lost-response', sent;
       client = openEnrollmentClient({ directory: join(dir, 'node'), grant, expectedOrigin: origin, fetcher: async (url, init) => {
+        assert.equal(url, `${origin}/node/v2/join/${access.ownerId}/${target.id}`);
+        assert.equal(init.method, 'POST');
+        assert.deepEqual(Object.keys(init.headers).sort(), ['authorization', 'content-type']);
+        assert.ok(init.headers.authorization === `Bearer ${grant.challenge}`);
+        assert.equal(init.headers['content-type'], 'application/json');
         assert.equal(init.redirect, 'error');
         sent = JSON.parse(init.body); const response = await f.mf.dispatchFetch(url, init);
         if (drop) { drop = false; await response.body.cancel(); throw new Error('lost ack'); } return response;
@@ -115,6 +120,9 @@ test('every cross-DO interruption and lost acknowledgement recovers only the ori
       if (['node-join-after', 'lost-response'].includes(stage)) await assert.rejects(client.step());
       else await client.step();
       const prior = client.snapshot(), stored = JSON.parse(readFileSync(join(dir, 'node/ledger.json'), 'utf8')).events[0];
+      assert.deepEqual(Object.keys(sent).sort(), ['enrollmentId', 'executeDigest', 'observeDigest', 'protocolVersion', 'requestId']);
+      assert.deepEqual(sent, { protocolVersion: 2, enrollmentId: grant.enrollmentId, requestId: stored.requestId,
+        executeDigest: prior.executeDigest, observeDigest: prior.observeDigest });
       assert.equal(statSync(join(dir, 'node/ledger.json')).mode & 0o077, 0);
       client.close(); client = null; await f.restart();
       client = openEnrollmentClient({ directory: join(dir, 'node'), grant, expectedOrigin: origin, fetcher: (url, init) => f.mf.dispatchFetch(url, init) });

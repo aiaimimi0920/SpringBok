@@ -109,8 +109,10 @@ export function openStore(directory, { writeFile = atomicWrite } = {}) {
     events = next; projection = candidateProjection;
   }
   try {
-    if (fs.existsSync(file) || (() => { try { fs.lstatSync(file); return true; } catch { return false; } })()) {
-      const handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    let handle;
+    try { handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (handle !== undefined) {
       let data;
       try {
         const s = fs.fstatSync(handle);
@@ -143,7 +145,7 @@ export function openStore(directory, { writeFile = atomicWrite } = {}) {
 }
 function atomicWrite(directory, file, bytes) {
   // Reject links instead of following them; rename only touches our fixed ledger name.
-  try { if (!fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink()) throw new Error('invalid ledger path'); }
+  try { if (!fs.lstatSync(file).isFile()) throw new Error('invalid ledger path'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const temp = join(directory, `.write-${randomUUID()}`);
   let handle;

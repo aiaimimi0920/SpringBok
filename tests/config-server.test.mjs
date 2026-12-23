@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
 import { startConfigReview } from '../src/config/server.mjs';
 import { compileConfiguration } from '../src/config/compile.mjs';
-const source = readFileSync(new URL('../examples/config/services.json', import.meta.url), 'utf8');
+// Do not forward on-disk configuration to the HTTP fixture, even on loopback.
+const target = (deploymentName, digit) => ({ serverId: digit.repeat(24), deploymentName, ports: [], volumes: [], secretRefs: [] });
+const source = JSON.stringify({ version: 1, project: 'local', services: ['gateway', 'forum'].map(id => ({
+  id, image: `ghcr.io/example/${id}@sha256:${'1'.repeat(64)}`,
+  test: target(`${id}-test`, '1'), production: target(`${id}-production`, '2'),
+})) });
 async function setup(t) { const app = await startConfigReview(); t.after(() => app.close()); const response = await fetch(app.origin + '/api/session');
   return { ...app, token: (await response.json()).csrf }; }
 const headers = app => ({ origin: app.origin, 'content-type': 'application/json', 'x-csrf-token': app.token });

@@ -3,7 +3,10 @@
   "baseline_commit": "b42d86d4a1ac2741142386e99c4a3b7ee44b3eaf",
   "baseline_tree": "e656ffe8df8d2eb5fcb03425c85c5aacd15561e9",
   "verification": "unit, fake-backend HTTP and browser regression; real Komodo source d91d8572 verified by combined-console-evidence.json",
+  "sec_06": "Playwright 1.66.0 is a later test dependency, not part of the historical privileged run.",
   "changed_inputs": [
+    "tests/browser/package.json",
+    "tests/browser/package-lock.json",
     "src/test-console/controller.mjs",
     "src/test-console/server.mjs",
     "public/test-console/app.js",

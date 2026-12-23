@@ -16,7 +16,7 @@ Rauthy/可选Crow仍按owned-service-deployment.md逐项接入，不能把fixtur
 HTTPS地址、ACCESS_AUD应用64hex audience、ADMIN_EMAILS仅一个已明确允许的小写邮箱。
 本阶段没有多管理员编辑功能；未来扩名单必须另行明确授权，不能通过前端输入添加。
 
-Worker使用锁定jose6.2.12（MIT，官方npm包）验证RS256签名、固定issuer/audience、
+Worker使用锁定jose6.3.1（MIT，官方npm包）验证RS256签名、固定issuer/audience、
 exp/iat/nbf与app类型；必须有可信签名的sub/email，邮箱符合服务端名单才授权。
 不信任自报email/actor、仅一个Access邮件头、URL携带身份或浏览器localStorage。
 服务 token 不会替代人的身份。Token 最多 8KiB；已验签且匹配管理员邮箱的人的 Access JWT 最长 30 天，机器 JWT 与显式机器委托仍分别最长 24 小时。此上限不会自动修改 Cloudflare Access 的会话策略，也不代表仅连接 WARP 即可免认证。较长会话会延长令牌泄露后的可用窗口。

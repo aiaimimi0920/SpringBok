@@ -88,6 +88,9 @@ test('exclusive lock and symlink defenses fail closed without changing foreign d
   const foreign = join(directory(t), 'foreign.json'); writeFileSync(foreign, 'untouched');
   rmSync(join(dir, 'ledger.json')); symlinkSync(foreign, join(dir, 'ledger.json'));
   assert.throws(() => openStore(dir)); assert.equal(readFileSync(foreign, 'utf8'), 'untouched');
+  const dangling = directory(t); symlinkSync(join(dangling, 'missing'), join(dangling, 'ledger.json'));
+  assert.throws(() => openStore(dangling), { code: 'ELOOP' });
+  assert.equal(existsSync(join(dangling, 'owner.lock')), false);
   const link = join(directory(t), 'linked'); symlinkSync(dir, link); assert.throws(() => openStore(link), /real directory/);
 });
 test('a write failure poisons the process and never reports success or changes the old ledger', t => {

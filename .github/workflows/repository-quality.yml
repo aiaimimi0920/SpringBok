@@ -31,16 +31,27 @@ jobs:
           node-version: "22"
       - name: Test repository security contract
         run: node --test scripts/ci/security-baseline.test.mjs
-      - name: Audit committed browser test dependencies
+      - name: Audit all committed npm locks without installing packages
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
-        working-directory: tests/browser
-        run: python3 ../../scripts/run_dependency_audit.py npm --output ../../.tmp/security-reports/browser -- npm audit --package-lock-only --include=dev --include=optional --include=peer --audit-level=low --json
+        shell: bash
+        run: |
+          status=0
+          for project in cloud tests/cloud tests/browser; do
+            echo "Auditing $project/package-lock.json"
+            python3 scripts/run_dependency_audit.py npm --output ".tmp/security-reports/$project" -- \
+              npm audit --package-lock-only --include=dev --include=optional --include=peer --audit-level=low \
+              --prefix "$project" --json || status=$?
+          done
+          exit "$status"
       - name: Lint workflow definitions
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           bash scripts/ci/install-tool.sh actionlint "$RUNNER_TEMP/ci-tools"
           "$RUNNER_TEMP/ci-tools/actionlint" -color
       - name: Scan committed history for secrets
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           bash scripts/ci/install-tool.sh gitleaks "$RUNNER_TEMP/ci-tools"

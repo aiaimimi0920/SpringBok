@@ -67,7 +67,6 @@ jobs:
           evidence="$PWD/.tmp/dependency-security"
           mkdir -p "$evidence"
           image="ghcr.io/google/osv-scanner@sha256:8108ae94eadea5a02c9bec6e646909d5b790b44bd62d7f5b7f0b1d6d0ffc7734"
-          [[ "$image" == "ghcr.io/google/osv-scanner@sha256:8108ae94eadea5a02c9bec6e646909d5b790b44bd62d7f5b7f0b1d6d0ffc7734" ]]
           docker pull "$image" > "$evidence/image.log" 2>&1
           common=(--rm --user="$(id -u):$(id -g)" --read-only --cap-drop=ALL --security-opt=no-new-privileges
             --cpus=2 --memory=1g '--tmpfs=/tmp:rw,nosuid,nodev,size=128m'

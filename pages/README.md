@@ -31,5 +31,5 @@ Windows 开发优先输出到 `C:/Users/Public/nas_home/AI/GameEditor/linshi/`�
 新增公开内容时更新 site.json 和导航。不要将内部 docs、部署回执、日志、真实云账号、
 邮箱、密钥或备份作为素材加入；CI 会检查公开输出的允许文件集合。
 
-GitHub Pages 工作流仅 main 或手动 main 发布，PR 只构建验证。发布 job 单独使用
+GitHub Pages 工作流仅 main 推送或手动 main 发布；仅改根 `README.md` 和 `docs/` 直属 Markdown 的推送不触发发布。PR 始终只构建验证。发布 job 单独使用
 pages:write 与 id-token:write，不持有云部署秘密；不改变 SpringBok 管理平台的 Access。

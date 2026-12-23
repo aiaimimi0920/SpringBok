@@ -1,8 +1,10 @@
 name: Deployment Contract Lab
 on:
   pull_request:
+    paths-ignore: [README.md, 'docs/*.md']
   push:
     branches: [main]
+    paths-ignore: [README.md, 'docs/*.md']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,10 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - &node22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22'
       - name: Use an owned private copy of the trusted setup-node executable
@@ -28,15 +32,16 @@ jobs:
           install -m 700 "$node" "$RUNNER_TEMP/springbok-node/node"
           cmp "$node" "$RUNNER_TEMP/springbok-node/node"
           echo "$RUNNER_TEMP/springbok-node" >> "$GITHUB_PATH"
-      - run: node --test tests/*.test.mjs scripts/ci/security-baseline.test.mjs
+      - run: node --test tests/*.test.mjs
+      - name: Include repository checks on standalone manual runs
+        if: github.event_name == 'workflow_dispatch'
+        run: node --test scripts/ci/security-baseline.test.mjs
       - name: Compare normal-user CPU sampling with procps top in idle and bounded-load windows
         run: node scripts/ci/cpu-native.mjs
       - name: Compare normal-user memory gauges with procps free without memory pressure
         run: node scripts/ci/memory-native.mjs
-      - name: Compare normal-user disk namespace gauges with GNU df without disk writes
-        run: node scripts/ci/disk-native.mjs
-      - name: Compare normal-user network rates with independent loopback counters
-        run: node scripts/ci/network-native.mjs
+      - name: Sample disk and loopback concurrently, outside CPU and memory reference windows
+        run: node --test --test-concurrency=2 scripts/ci/disk-native.mjs scripts/ci/network-native.mjs
       - run: node scripts/lab.mjs
       - name: Read the immutable M6 source certificate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,24 +61,16 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '22'
+      - *checkout
+      - *node22
       - name: Validate SBA boundaries and native PowerShell process lifecycle without deployment credentials
         run: node --test tests/sba-contract.test.mjs tests/sba-runner.test.mjs tests/sba-workflow.test.mjs tests/sba-source.test.mjs tests/sba-preview.test.mjs tests/sba-preview-repair.test.mjs
   sba-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '22'
+      - *checkout
+      - *node22
       - name: Install the same checksum-verified interpreter used by the controlled executor
         run: bash scripts/ci/install-sba-pwsh.sh
       - name: Validate native Linux entrypoint and process-group timeout without deployment credentials
@@ -84,20 +81,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: bash scripts/ci/container-smoke.sh
   user-service:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '22'
+      - *checkout
+      - *node22
       - name: Validate actual user manager lifecycle in a disposable synthetic account
         run: bash scripts/ci/node-user-service.sh
       - name: Retain synthetic systemd evidence without credentials

@@ -41,6 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Test bounded CodeQL inventory
+        if: matrix.language == 'actions'
         run: node --test scripts/security-tests/codeql-summary.test.mjs
 
       - name: Initialize CodeQL

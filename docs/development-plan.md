@@ -6,6 +6,12 @@
 
 ## 当前任务
 
+**SEC-06：依赖合并与安全告警复核；负责人：本轮 Codex。** 在当前主干验证 #28、#29、#175、#178、#179 的组合，
+修正测试依赖锁和版本合同，按现有用途记录告警处置与验收；不部署、不更改授权或扫描策略。
+见[安全告警修复方案](security-remediation.md)。本地三份 npm 锁审计零告警；Linux 合同 438 通过、10 跳过，
+workerd 326 通过，补强出站字段断言后重验加入套件 6 通过。以合并 SHA 的 Actions 和安全重扫为准；
+节点加入的两条数据流仍需按方案复核。未执行特权集成、生产部署或真实节点加入。
+
 **API-05：永久管理授权；负责人：本轮 Codex。** 管理 API 与 Node 客户端支持显式 `expiresAt: null`，
 保留原限时授权、签名确认和撤销能力；不修改线上配置，不签发密钥。
 本地 workerd 管理合同与双入口文档检查通过：一年前签发的永久授权重启后可写，轮换后旧 key 被拒，
@@ -189,7 +195,7 @@ Komodo 仍需独立评估，不捆绑上游实现或作未经审阅的许可结�
 | --- | --- |
 | 文档与示例 | `node --test pages/docs.test.mjs`、`node pages/check-example.mjs`、`node pages/build.mjs <新的空输出目录>`；相对链接/锚点、UTF-8 无 BOM、`git diff --check` |
 | 本地契约/执行 | Node.js 22+；`node --test tests/*.test.mjs scripts/ci/security-baseline.test.mjs`，Linux-only 日志测试在 Linux 验证，不删除平台保护来求绿 |
-| Worker/身份/持久化 | 锁定依赖安装后 `npm test --prefix tests/cloud`；真实 workerd + 合成身份不是线上 Access 登录 |
+| Worker/身份/持久化 | 测试环境 Node.js 22 系列至少 22.19.0；锁定依赖安装后 `npm test --prefix tests/cloud`；真实 workerd + 合成身份不是线上 Access 登录 |
 | UI | `.github/workflows/demo-browser.yml` 中受影响脚本；共享布局跑四页 Neuro 回归，合成 provider 不是生产业务 |
 | 自动化/安全 | 仓库合同、固定版本 actionlint/Gitleaks、现有依赖/CodeQL/OSV 流程 |
 | 真实节点/云操作 | 明确授权、精确版本、对应专题流程；不自动 dispatch 特权集成或执行公开示例中的云操作 |

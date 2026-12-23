@@ -3,7 +3,10 @@
   "baseline_commit": "d91d8572dd820b0448c9b106f964478c41a0abc4",
   "baseline_tree": "0c4a3e8f5fee13bc0b2fdaaac31f7f0bc01ac8ba",
   "verification": "unit and ordinary fake-backend browser tests only; no new privileged integration",
+  "sec_06": "Playwright 1.66.0 is a later test dependency, not part of the historical privileged run.",
   "changed_inputs": [
+    "tests/browser/package.json",
+    "tests/browser/package-lock.json",
     "src/test-console/server.mjs",
     "public/test-console/app.js",
     "public/test-console/index.html",

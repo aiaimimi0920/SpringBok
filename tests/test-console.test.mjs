@@ -139,11 +139,29 @@ test('Mongo diagnostic outputs only fixed categories and numeric IDs, never raw 
   const secret = 'SENSITIVE_TEST_MARKER';
   const log = Buffer.from(JSON.stringify({ s: 'E', id: 20568, msg: 'Error setting up listener', attr: { error: `Address already in use ${secret}` } }) + '\n' + JSON.stringify({ s: 'I', id: 999, msg: 'Permission denied ' + secret }));
   let output = '';
-  const fs = { existsSync: path => path !== '/data/db/docker-initdb.log', openSync: () => 1, fstatSync: () => ({ size: log.length }),
-    readSync: (_fd, buffer) => log.copy(buffer), closeSync() {}, readFileSync: () => '48' };
-  runInNewContext(script, { require: () => fs, Buffer, print: text => output = text });
+  const files = new Map([['/tmp/mongo-startup.log', log], ['/tmp/mongo-exit', Buffer.from('48\n')]]);
+  const closed = [];
+  const fs = {
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 2, O_NONBLOCK: 4 },
+    openSync(path, flags) {
+      assert.equal(flags, 6);
+      if (!files.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return files.get(path);
+    },
+    fstatSync: fd => ({ size: fd.length, isFile: () => true, nlink: 1 }),
+    readSync: (fd, buffer, offset, length, position) => fd.copy(buffer, offset, position, position + length),
+    closeSync: fd => closed.push(fd),
+  };
+  const run = () => runInNewContext(script, { require: () => fs, Buffer, print: text => output = text });
+  run();
+  assert.deepEqual(closed, [...files.values()]);
   assert.match(output, /exit=48 fatal_count=1 categories=ADDRESS_IN_USE,LISTENER ids=20568/);
   assert.ok(!output.includes(secret)); assert.ok(!output.includes('PERMISSION'));
+  files.set('/tmp/mongo-exit', Buffer.from('0'.repeat(33))); run(); assert.match(output, /exit=-1 /);
+  fs.fstatSync = () => ({ isFile: () => false });
+  assert.throws(run, /invalid diagnostic file/); assert.equal(closed.at(-1), log);
+  fs.openSync = () => { throw Object.assign(new Error('link'), { code: 'ELOOP' }); };
+  assert.throws(run, { code: 'ELOOP' });
 });
 
 test('privileged integration has only an acknowledged exact-main-SHA manual entry', () => {

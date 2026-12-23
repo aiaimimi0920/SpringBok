@@ -11,14 +11,23 @@ const patterns = {
   LISTENER: /Failed to set up listener|Error setting up listener/i,
   BIND: /couldn't bind|failed to bind/i,
 };
+function readDiagnostic(path, limit, tail = false) {
+  let fd;
+  try { fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error('invalid diagnostic file');
+    if (!tail && stat.size > limit) return '';
+    const bytes = Buffer.alloc(Math.min(stat.size, limit));
+    const n = fs.readSync(fd, bytes, 0, bytes.length, stat.size - bytes.length);
+    if (!tail && n !== stat.size) return '';
+    return bytes.toString('utf8', 0, n);
+  } finally { fs.closeSync(fd); }
+}
 let count = 0;
 for (const path of ['/tmp/mongo-startup.log', '/data/db/docker-initdb.log']) {
-  if (!fs.existsSync(path)) continue;
-  // Bounded diagnostic input, no output of arbitrary log content.
-  const fd = fs.openSync(path, 'r'), size = fs.fstatSync(fd).size;
-  const bytes = Buffer.alloc(Math.min(size, 256 * 1024));
-  try { fs.readSync(fd, bytes, 0, bytes.length, Math.max(0, size - bytes.length)); } finally { fs.closeSync(fd); }
-  for (const line of bytes.toString('utf8').split('\n')) {
+  for (const line of readDiagnostic(path, 256 * 1024, true).split('\n')) {
     try {
       const value = JSON.parse(line);
       if (!['E', 'F'].includes(value.s)) continue;
@@ -28,5 +37,6 @@ for (const path of ['/tmp/mongo-startup.log', '/data/db/docker-initdb.log']) {
     } catch { /* Non-JSON lines are never echoed. */ }
   }
 }
-const exit = fs.existsSync('/tmp/mongo-exit') ? Number(fs.readFileSync('/tmp/mongo-exit', 'utf8')) : -1;
+const status = readDiagnostic('/tmp/mongo-exit', 32).trim();
+const exit = /^\d+$/.test(status) ? Number(status) : -1;
 print(`Mongo diagnostic exit=${Number.isSafeInteger(exit) ? exit : -1} fatal_count=${count} categories=${[...categories].sort().join(',') || 'UNCLASSIFIED'} ids=${[...ids].slice(-12).join(',') || 'none'}`);

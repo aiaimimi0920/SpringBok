@@ -150,13 +150,17 @@ export class ConnectedDeployment extends SbaDeployment {
       if(found){await super.attachRun(record.owner,record.taskId,found,job.submittedAt);job=await this.inspect(record.owner);}
     }
     if(job.status==='dispatched'&&job.permitId===null&&job.runId!==null){
-      try{await executor.inspectUnstartedRun(job.runId,job.request,job.manifest);await this.markUnknown(record.owner,record.taskId,{runId:job.runId,status:job.status,submittedAt:job.submittedAt});}catch{}
+      const failed = await executor.inspectUnstartedRun(job.runId, job.request, job.manifest).catch(() => null);
+      if (failed) await this.markUnknown(record.owner, record.taskId, { runId: job.runId, status: job.status, submittedAt: job.submittedAt });
     }else if(job.status==='running'||missingDeadlineReceipt(job)){
-      try{
-        const outcome=await recoverSbaReceipt(policy.github,job,{token:this.env.SBA_GITHUB_TOKEN});
-        if(outcome.status==='verified-receipt')await this.settle(record.owner,outcome.envelope);
-        else if(outcome.status==='unknown'&&job.status==='running')await this.markUnknown(record.owner,record.taskId,{runId:job.runId,status:job.status,submittedAt:job.submittedAt});
-      }catch{}
+      // While running, the normal schedule retries provider reads. Once past the deadline,
+      // a failed read or durable write must reach the runtime's bounded alarm retry instead.
+      const outcome = await recoverSbaReceipt(policy.github, job, { token: this.env.SBA_GITHUB_TOKEN }).catch(error => {
+        if (job.status !== 'running') throw error;
+        return null;
+      });
+      if (outcome?.status === 'verified-receipt') await this.settle(record.owner, outcome.envelope);
+      else if (outcome?.status === 'unknown' && job.status === 'running') await this.markUnknown(record.owner, record.taskId, { runId: job.runId, status: job.status, submittedAt: job.submittedAt });
     }
     const after=await this.inspect(record.owner);
     if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(after?.status)&&!this.laneReleased()){

@@ -79,8 +79,13 @@ export async function connectedStateBundle(env,owner,taskId,reconcile=false,fall
       if(found){await stub.attachRun(owner,taskId,found,job.submittedAt);bundle=await stub.fullState(owner);job=bundle.job;}
     }
     if(job?.status==='dispatched'&&job.permitId===null&&job.runId!==null){
-      try{await createGithubExecutor(policy.github,{token:env.SBA_GITHUB_TOKEN}).inspectUnstartedRun(job.runId,job.request,job.manifest);await stub.markUnknown(owner,taskId,{runId:job.runId,status:job.status,submittedAt:job.submittedAt});mutated=true;}
-      catch{/* Still queued/running or transient read failure; wait for permit or deadline. */}
+      const executor = createGithubExecutor(policy.github, { token: env.SBA_GITHUB_TOKEN });
+      const failed = await executor.inspectUnstartedRun(job.runId, job.request, job.manifest).catch(() => null);
+      // A missing provider proof is not a local persistence failure. Never hide a failed state transition.
+      if (failed) {
+        await stub.markUnknown(owner, taskId, { runId: job.runId, status: job.status, submittedAt: job.submittedAt });
+        mutated = true;
+      }
     }else if(job?.status==='running'||missingDeadlineReceipt(job)){
       const outcome=await recoverSbaReceipt(policy.github,job,{token:env.SBA_GITHUB_TOKEN});
       if(outcome.status==='verified-receipt'){await stub.settle(owner,outcome.envelope);mutated=true;}

@@ -2,6 +2,7 @@ import { signSession, sameProof } from './access.mjs';
 import { adminConnectionsRequest } from './connections-api.mjs';
 import { adminDeploymentRequest } from './deployment-api.mjs';
 import { sbaDigest, sbaPolicy } from './sba-control.mjs';
+import { managementKeyRequest } from './management-key.mjs';
 
 const prefix = '/api/v1';
 const maximumLifetime = 90 * 86400000;
@@ -37,6 +38,8 @@ function deploymentGrant(env) {
 }
 
 export async function deploymentKeyRequest(request, env, readBody) {
+  const path = new URL(request.url).pathname;
+  if (path === '/api/v1/admin' || path.startsWith('/api/v1/admin/')) return managementKeyRequest(request, env, readBody);
   let origin, grant;
   try { ({ origin, grant } = deploymentGrant(env)); }
   catch { return reply({ error: 'deployment-api-disabled' }, 403); }

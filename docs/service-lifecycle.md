@@ -132,7 +132,7 @@ Worker/资源和原配置，保存 `legacy-task` 来源，原 `unknown`/错误/�
 
 ### 现场版本登记
 
-独立于修复，管理站的 `observe-plan` / `observe-submit` 只接受真人 owner。原应用必须已
+独立于修复，`observe-plan` / `observe-submit` 接受管理站 owner 或独立的[管理 API](../ai-docs/management-api.md) 授权。原应用必须已
 交付受认证的 unknown update 回执，同 head、同固定 SHA 与配置的独立验证必须成功。
 暂只支持原单账号 Cloudflare Workers 和 D1/KV。平台从原计划选择账号和组件，在预览
 和确认时分别通过固定 Cloudflare GET 接口读取最新活跃 deployment 和绑定；每个 Worker
@@ -151,7 +151,7 @@ Worker/资源和原配置，保存 `legacy-task` 来源，原 `unknown`/错误/�
 
 - 控制面已有资源供应接口负责固定 Cloudflare API 的删除，不要求旧应用新增执行动作，
   不改写旧 GitHub SHA、执行器授权或应用结果；这是平台资源管理，不是应用迁移。
-- 管理请求要求真人 owner、Origin、CSRF。两分钟确认绑定 operationId 与完整计划摘要；
+- 管理请求要求管理站 owner 或独立管理授权、Origin、CSRF。两分钟确认绑定 operationId 与完整计划摘要；
   提交重新检查源实例最新任务、连接 revision、资源身份与供应商元数据。
 - 当前 Worker settings、Pages 当前配置与公开返回绑定信息的保留部署发现共享 D1/KV
   即拒绝。Pages Functions 未返回某待删类型绑定时，计划明确列出账户、项目、部署 ID

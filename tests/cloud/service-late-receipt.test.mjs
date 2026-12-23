@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { serviceFixture, updatedSha } from './service-fixture.mjs';
 
+test('a failed late receipt write reaches alarm retry and only the original run is settled', async t => {
+  const { f, preview, submit, machine, receipt, state, api } = await serviceFixture({ TEST_FAIL_SETTLE: 'yes' });
+  t.after(() => f.close());
+  const plan = await preview(), taskId = plan.taskId;
+  await submit(plan);
+  receipt(await (await machine()).json());
+  const task = async () => {
+    const ns = await f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+    return ns.get(ns.idFromName('connected/v1/' + taskId));
+  };
+  const stub = await task();
+  await stub.expireResult();
+  assert.equal(await stub.runAlarmCapturingFailure(), 'synthetic receipt write failure');
+  assert.equal((await api('state', { taskId })).json().job.status, 'unknown');
+  f.bindings.TEST_FAIL_SETTLE = 'no';
+  await f.restart();
+  assert.equal(await (await task()).runAlarmCapturingFailure(), null);
+  const after = (await api('state', { taskId })).json();
+  assert.equal(after.receiptRecovery.original.job.errorCode, 'SBA_TASK_DEADLINE');
+  assert.equal(after.job.status, 'succeeded');
+  assert.equal(state.dispatches, 1);
+});
+
 test('a scheduled alarm still reconciles the original receipt when it wakes past the result deadline',async()=>{
   const {f,service,input,github,submit,machine,receipt,state}=await serviceFixture();
   try {

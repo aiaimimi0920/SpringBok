@@ -14,6 +14,11 @@ import { restartUpdateRequest } from './unstarted-update-recovery.mjs';
 import { automationDeploymentRequest } from './automation-deployment.mjs';
 import { serviceObservationRequest } from './service-observation-api.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
+export const deploymentActions = Object.freeze([
+  'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify',
+  'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
+  'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit',
+]);
 export async function adminDeploymentRequest(request,env,session,readBody){
   if(session.automation&&!session.automation.deployment)return reply({error:'access-denied'},403);
   if(!connectionsEnabled(env)||!sbaEnabled(env))return reply({error:'deployment-disabled'},503);
@@ -25,7 +30,7 @@ export async function adminDeploymentRequest(request,env,session,readBody){
   if(request.method==='GET'&&url.pathname==='/api/admin/deployments/services'){
     try{return reply({services:await serviceIndex(vault,session.actor),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'service-index-unavailable'},409);}
   }
-  if(request.method!=='POST'||!['plan','submit','state','reconcile','cancel-unstarted','catalog','versions','application','service-state','verify','resume-plan','resume-submit','restart-plan','restart-submit','import-preview','import-submit','delete-plan','delete-submit','delete-reconcile','retire-plan','retire-submit','observe-plan','observe-submit'].some(route=>url.pathname==='/api/admin/deployments/'+route))return reply({error:'unknown-route'},404);
+  if(request.method!=='POST'||!['cancel-unstarted',...deploymentActions].some(route=>url.pathname==='/api/admin/deployments/'+route))return reply({error:'unknown-route'},404);
   if(request.headers.get('origin')!==session.origin||!sameProof(request.headers.get('x-csrf-token'),await signSession(session,'csrf',null)))return reply({error:'refresh-session'},403);
   try{
     const input=await readBody(request,131072);

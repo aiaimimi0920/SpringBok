@@ -1,0 +1,89 @@
+# 用代码操作管理站
+
+`/api/v1/admin` 面向受信任的服务端脚本。它与正式管理站共用业务处理器、功能开关、限额、版本检查和确认流程，覆盖服务、资源、设置与历史页的服务端操作。纯本地筛选、弹窗和文件保存由调用者处理。不是静态站、节点执行通道或控制面发布接口。源码支持不代表线上已启用。
+
+只需部署和查询时优先用 [部署 key](api.md)。管理 key 能为一个 owner 修改连接、写入秘密、批准节点加入、部署和删除服务，不能用来替代只读凭据。不要把它放到浏览器、应用仓库、SBA 输入、命令行参数、URL、日志或制品中。拥有技术权限不代表获准执行具体业务操作。
+
+## 单独启用和撤销
+
+`ENABLE_ADMIN=yes`，按部署 key 文档设置独立的精确 HTTPS `SBA_API_ORIGIN`，不得与 `ADMIN_ORIGIN` 或 `SBA_POLICY.runnerOrigin` 共用，不改管理站 Access 保护。无需启用部署 key。通过受控的 Worker secret 流程设置 `SBA_MANAGEMENT_API`，JSON 只含以下字段：
+
+| 字段 | 值 |
+| --- | --- |
+| ownerActor | 已验签管理会话的 `ownerId`，不能由调用者指定 |
+| keySha256 | 完整客户端 key 的 UTF-8 SHA-256，包括 `sbm_` 前缀 |
+| proofKey | 独立生成的 32 字节随机值，仅服务端持有，用于会话和确认签名 |
+| issuedAt | 已生效的正整数 Unix 毫秒 |
+| expiresAt | 未来的整数 Unix 毫秒，距 issuedAt 最多 24 小时，不接受永久授权 |
+
+前三项是互不相同的 64 位小写十六进制字符串。客户端 key 是 `sbm_` 拼接另一个独立的 32 字节安全随机值的小写十六进制。不要复用部署 key 的随机值。移除 secret 或轮换为新的密钥对可撤销后续访问，不取消已受理任务。原 `sbk_` 和 Access 机器委托都不能调用此入口。
+
+## 只读示例
+
+在仓库根目录使用 Node.js 22+ 的 ES 模块，配置从受限秘密存储注入。下例只读取索引并输出数量，不请求部署。客户端拒绝重定向、核对预期 owner、自动附带 CSRF，不自动确认或重试。
+
+```js
+import { openManagementClient } from './src/management-client.mjs';
+const api = await openManagementClient({
+  origin: process.env.SBA_API_ORIGIN,
+  apiKey: process.env.SBA_MANAGEMENT_KEY,
+  ownerId: process.env.SBA_OWNER_ID,
+});
+const { services } = await api.get('/deployments/services');
+console.log(services.length);
+if (services.length) {
+  const { status } = await api.post('/deployments/service-state', {
+    instanceId: services[0].id, reconcile: false,
+  });
+  console.log(status);
+}
+```
+
+直接使用 HTTP 时，每次发送 `Authorization: Bearer sbm_<64位小写十六进制>`。不带查询、Cookie、Access 断言或浏览器跨站上下文。先 `GET /api/v1/admin/session`，核对 `ownerId`、`authentication.type` 为 `management-api-key` 及 `authentication.expiresAt`；`adminOrigin` 是节点加入地址。所有 POST 另带 `Origin: <SBA_API_ORIGIN>`、`Content-Type: application/json`、`x-csrf-token: <session.csrf>`。不能跨密钥或借用浏览器确认。
+
+以下路径相对 `/api/v1/admin`。`session.routes.GET` 和 `session.routes.POST` 是支持的路由，不表示已启用；`GET /state` 查看开关，执行前再核对 `executionEnabled` 和实例的 `can*`。下列字段列表不是额外包装层，传 JSON 对象，不附加未声明字段。
+
+## 连接、资源与秘密
+
+`GET /connections` 和 `GET /resources` 取当前连接、登记和 profile 引用，不返回秘密明文。下表均为 POST，除列出的字段还须带 `action`。新建时 `id` 用新 UUID；修改时从快照读取目标 `id`、`revision`。
+
+| 路径 | action | 其余字段 |
+| --- | --- | --- |
+| /connections | connect | `id, name, provider, token, accountId`，GitHub 的 accountId 为空字符串 |
+| /connections | create | `id, name, provider, target, token`，显式目标 |
+| /connections | verify、disable | `id, revision` |
+| /connections | rotate | `id, revision, token` |
+| /connections | use-repository | `id, revision, repository` |
+| /resources | inventory、discover | `connectionId, kind, cursor`，首页空字符串；登记须用 discover 返回的列表 |
+| /resources | register | `connectionId, kind, listingId, resourceId`，绑定刚发现的项目 |
+| /resources | usage | `connectionId, kind` |
+| /resources | budget | `connectionId, connectionRevision, kind, revision, value`，预算版本取自 usage，金额乘十亿取整，清除用 null |
+| /resources | admin-profile | `id, email, password` |
+| /resources | admin-override | `id, profile, password`，profile 是原引用 |
+| /resources | application-secrets | `id, repository, applicationId, values`，可选 `label`；values 是秘密名到值的映射 |
+| /resources | disable-application-secrets | `id, revision` |
+
+## 部署与恢复
+
+将 [部署接口表](api.md) 中 `/api/v1` 改为 `/api/v1/admin`，即可用管理授权读取任务和实例、查询仓库与版本、计划首次部署或更新、提交、核对及独立验证。`GET /deployments/services` 每实例只列最新摘要；完整历史用 `POST /deployments/service-state`。以下额外操作都用 POST，计划和确认必须使用同一个授权，在两分钟内核对目标、资源、版本、风险后再决定是否提交。
+
+| 路径 | 输入和确认 |
+| --- | --- |
+| /deployments/plan | 隔离预升级 `{action:'rehearse', instanceId, previousTaskId, sourceSha, environment}`；清理预览 `{action:'destroy-preview', instanceId, previousTaskId}`；修复 `{action:'repair', instanceId, previousTaskId, sourceSha, repairId}` |
+| /deployments/submit | 仅回传 `taskId, draft, plan, expiresAt, confirmation`，不传 executionEnabled |
+| /deployments/resume-plan、/deployments/resume-submit | `{taskId}` 查询未初始化的原准备记录；审阅后去掉 `instance`，回传 `taskId, digest, expiresAt, confirmation` |
+| /deployments/restart-plan、/deployments/restart-submit | `{taskId}` 核实未领许可且首次 run 终态失败；去掉 `instance`，比 resume 多回传 `runId`。管理授权也可处理符合条件的预览、清理预览、修复；最多三次重派 |
+| /deployments/import-preview、/deployments/import-submit | `{github, repository, sourceSha, cloudflare, components}`，components 将点分的目标路径映射到 Worker 名；核对后原样回传候选响应，不把声明版本当作已部署版本 |
+| /deployments/observe-plan、/deployments/observe-submit | `{instanceId, previousTaskId}`，独立验证通过后登记现场观察，不改原未知回执；回传 `operationId, plan, expiresAt, confirmation` |
+| /deployments/retire-plan、/deployments/retire-submit | 同上四个确认字段，计划输入 `{instanceId, previousTaskId}`；退役不是云删除 |
+| /deployments/delete-plan、/deployments/delete-submit | `{instanceId, previousTaskId}`，导入实例的 previousTaskId 为 null；上述四个确认字段还必须加布尔 `acceptUnverifiedReferences`，只有明确接受未核实引用风险时才传 true |
+| /deployments/delete-reconcile | `{instanceId, operationId}`，只读核对云端，不再次发出删除 |
+
+## 目录、加入和历史
+
+- `GET /servers`、`GET /services` 读取目录，共用 revision。POST 同路径，每次操作带新 UUID `id`、当前 `revision` 和 `action`。`create` 带 `name`（服务另带 `serverId`）；`rename` 带目标 `serverId` 或 `serviceId` 和 `name`；`archive` 只加目标 ID。目录服务不是部署实例。
+- `await api.prepareEnrollment(serverId, revision)` 在本机生成 `{seed, authorization}`。先私密保存 seed，再将 authorization 的 `id, revision, serverId, challengeDigest` 发送至 `POST /enrollments`。不要上传 seed 或挑战明文；节点使用 seed 内的管理 origin，不使用 API key。
+- `GET /enrollments/{serverId}` 查加入状态；`POST /enrollments/reconcile` 传 `{serverId, enrollmentId}`。`GET /nodes/{serverId}/heartbeat` 和 `GET /nodes/{serverId}/telemetry` 读取心跳和采样。
+- 固定 SBA：`GET /sba/state`，`POST /sba/preview` 传 `{taskId}`，核对后原样 `POST /sba/submit`；`POST /sba/reconcile` 传 `{taskId}`。历史夹具：`POST /preview` 传 `{id, revision}`，核对后原样 `POST /submit`。不开放机器专用恢复、任意命令或节点探针。
+
+无效 key 返回 401，未配置、来源不符或路由越权返回 403；业务开关、冲突或校验失败沿用原处理器状态及错误码。HTTP 200 只说明收到响应。写入超时或回执未知时，保存原任务或操作 ID，先读状态再核对，不根据可访问性、单次 HTTP 成功或 GitHub 绿灯重放任务。客户端不会打印请求体或自动重试。

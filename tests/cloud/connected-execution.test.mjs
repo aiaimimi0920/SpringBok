@@ -4,6 +4,27 @@ import { connectedFixture } from './connected-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 const nextTask=()=>`dc-${randomUUID().replaceAll('-','')}`;
+test('service index projects one head per instance, preserving legacy identity and exact history', async t => {
+  const { f, auth } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
+  t.after(() => f.close());
+  const owner = auth.ownerId, ns = await f.mf.getDurableObjectNamespace('CONNECTIONS');
+  const vault = ns.get(ns.idFromName('connections/v1/' + owner));
+  const ids = [nextTask(), nextTask()], legacy = nextTask();
+  const records = Array.from({ length: 256 }, (_, i) => ({ taskId: ids[i] ?? nextTask(), createdAt: i + 1,
+    service: { id: ids[i % 2], action: i < 2 ? 'deploy' : 'update' }, preparation: { intent: 'private' } }));
+  records.push({ taskId: legacy, createdAt: 257 });
+  await vault.putCapacityRecords(owner, records.map(r => [r.taskId, JSON.stringify(r)]));
+  const { deployments } = await vault.serviceIndexData(owner);
+  assert.deepEqual(deployments, records.slice(-3).reverse().map(({ taskId, createdAt, service = null }) => ({ taskId, createdAt, service })));
+  assert.deepEqual((await vault.serviceLookup(owner, ids[0])).entries, records.filter(r => r.service?.id === ids[0]).reverse());
+  assert.equal(await vault.activeServiceHead(owner, legacy), legacy);
+  assert.equal(await vault.activeServiceHead(owner, records[255].taskId), ids[1]);
+  await assert.rejects(vault.activeServiceHead(owner, ids[0]));
+  await assert.rejects(vault.activeServiceHead('f'.repeat(64), legacy));
+  await vault.mismatchTaskIdentity(records[255].taskId, legacy);
+  await assert.rejects(vault.serviceIndexData(owner));
+  await assert.rejects(vault.serviceLookup(owner, ids[1]));
+});
 test('task summaries and exact reservation reads do not load the full deployment index', async t => {
   const { f, auth, session, preview, submit, api, state } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
   t.after(() => f.close());

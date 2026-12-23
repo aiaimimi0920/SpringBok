@@ -26,6 +26,7 @@ test('ordinary deletion confirms exact inventory, deletes provider resources onc
     assert.equal((await s.service('delete-submit', review)).json().status, 'deleted'); assert.equal(s.live.deletes.length, 3);
     await s.f.restart(); const state = (await s.service('service-state', { instanceId: s.initial.taskId, reconcile: true })).json();
     assert.equal(state.status, 'deleted'); assert.equal(state.canDelete, false); assert.equal(state.canUpdate, false); assert.equal(state.history.length, 1);
+    assert.equal(state.canVerify, false); assert.equal((await s.service('verify', s.body)).status, 409);
     assert.equal(state.job.status, 'deployed-unverified'); assert.equal(s.state.dispatches, 1);
     assert.equal((await s.service('plan', s.input)).status, 409, 'deleted resource registration is no longer selectable');
     assert.equal((await s.service('delete-plan', s.body)).status, 409);
@@ -73,6 +74,7 @@ test('lost DELETE response persists partial progress and never replays after dup
     assert.equal(s.live.database, true); await s.f.restart();
     assert.equal((await s.service('delete-submit', review)).json().status, 'delete-unknown'); assert.equal(s.live.deletes.length, 2);
     const state = (await s.service('service-state', { instanceId: s.initial.taskId, reconcile: true })).json(); assert.equal(state.canUpdate, false); assert.equal(state.canDelete, false);
+    assert.equal(state.canVerify, false); assert.equal(state.canReconcileDeletion, true);
     assert.equal((await s.service('delete-plan', s.body)).status, 409);
   } finally { await s.f.close(); }
 });

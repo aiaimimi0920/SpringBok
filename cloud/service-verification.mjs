@@ -1,6 +1,5 @@
 import { connectedStub } from './connected-store.mjs';
 import { connectedState } from './connected-api.mjs';
-import { serviceEntries } from './service-instance.mjs';
 import { connectedSbaPolicy, exactSba, requireSba, sbaPolicy, sbaRequest } from './sba-control.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 
@@ -23,13 +22,10 @@ export async function verificationState(env, owner, parent, reconcile, preloaded
 
 export async function startServiceVerification(env, vault, owner, input) {
   exactSba(input, ['instanceId', 'previousTaskId']);
-  requireSba(!await vault.deletionRecord(owner,input.instanceId));
-  requireSba(!await vault.retirementRecord(owner,input.instanceId));
-  const entries = serviceEntries(await vault.deploymentIndex(owner), input.instanceId);
-  requireSba(entries.length && entries[0].taskId === input.previousTaskId);
-  const parent = connectedStub(env, input.previousTaskId), { plan } = await parent.bootstrap(owner), job = await parent.inspect(owner);
-  requireSba(canVerifyService(plan, job));
-  const prior = await parent.verification(owner);
+  requireSba(await vault.activeServiceHead(owner, input.previousTaskId) === input.instanceId);
+  const parent = connectedStub(env, input.previousTaskId);
+  const { record: { plan }, job, verification: prior } = await parent.fullState(owner);
+  requireSba((plan.operation?.instanceId ?? input.previousTaskId) === input.instanceId && canVerifyService(plan, job));
   if (prior) return verificationState(env, owner, input.previousTaskId, true, prior);
   const operation = { action: 'verify', instanceId: input.instanceId, previousTaskId: input.previousTaskId,
     previous: { sourceSha: job.request.sourceSha, applicationVersion: job.request.applicationVersion } };

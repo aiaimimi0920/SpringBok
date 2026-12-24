@@ -7,7 +7,8 @@ const endpoint = { name:'Demo', host:'vps.example.org', port:22, username:'deplo
 const credentials = { management:crypto.randomUUID(), apiKey:crypto.randomUUID() };
 const image = 'sha256:'+'4'.repeat(64), image2 = 'sha256:'+'5'.repeat(64);
 async function setup(t) {
-  const { f } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
+  const { f } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes',
+    VPS_HTTP_APPS:JSON.stringify([{ id:'demo-http',repository:'ghcr.io/example/app',containerPort:8080 }]) });
   t.after(() => f.close());
   const token = f.jwt(), { csrf, ownerId } = (await f.call('/api/admin/state',{token})).json();
   const stub = async () => { const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS'); return ns.get(ns.idFromName(`connections/v1/${ownerId}`)); };
@@ -23,9 +24,45 @@ async function setup(t) {
     action:'install', image, taskId:crypto.randomUUID(), ...patch });
   await call('/preview',draft(),409);
   await call('/verify',{id:host.id,revision:1});
-  const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install'?credentials:null }; };
+  const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install' && data.plan.profile.service==='gateway'?credentials:null }; };
   return { f, call, stub, host, draft, preview };
 }
+
+test('Gateway API key actions require owned current image, sealed single key and explicit auth proof', async t => {
+  const {call,stub,draft,preview} = await setup(t);
+  const run = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  const project = 'sb-incomplete', rotate = { project, action:'rotate-api' };
+  await call('/preview',draft(rotate),409);
+  const web = { project:'sb-web', app:'demo-http' };
+  await run(await preview(web));
+  for (const action of ['verify-api','rotate-api']) await call('/preview',draft({...web,action}),409);
+  await run(await preview({project}));
+  await call('/preview',draft({...rotate,image:image2}),409);
+  await call('/preview',draft({...rotate,apiKey:credentials.apiKey}),409);
+  const verify = await preview({ project,action:'verify-api' });
+  await call('/submit',{...verify,credentials},409);
+  await run(verify);
+  assert.equal((await call()).tasks[0].status,'healthy');
+  const change = await preview(rotate), apiKey = crypto.randomUUID();
+  for (const invalid of [null,credentials,{apiKey:'short'},{apiKey:apiKey+'\nX=1'},{apiKey,env:{}}]) {
+    await call('/submit',{...change,credentials:invalid},409);
+  }
+  const submit = { ...change,credentials:{apiKey} };
+  await call('/submit',submit,403,{headers:{}});
+  await call('/submit',submit);
+  const raw = async () => (await (await stub()).rawPush())[1].find(t => t.id === change.plan.taskId);
+  const queued = await raw(); assert.ok(queued.sealed && !JSON.stringify(queued).includes(apiKey));
+  await (await stub()).runPush();
+  assert.equal((await raw()).sealed,null);
+  assert.equal((await call()).tasks[0].status,'unknown');
+  await call('/preview',draft(rotate),409);
+  await call('/reconcile',{taskId:change.plan.taskId});
+  const state = await call(); assert.ok(!JSON.stringify(state).includes(apiKey));
+  assert.equal(state.tasks[0].status,'healthy');
+  assert.equal(state.tasks[0].plan.instance,verify.plan.instance);
+  await call('/submit',submit); await (await stub()).runPush();
+  assert.equal((await call()).tasks[0].status,'healthy');
+});
 
 test('IAP target isolation, encrypted identity, rotation CAS and deployment after restart', async t => {
   const { f,call,stub,preview } = await setup(t);

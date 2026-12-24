@@ -1,4 +1,5 @@
-const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像' };
+const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像',
+  'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥' };
 const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
   executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', unknown:'结果未知，后续写入已阻止' };
 function el(tag, text = '', css = '') {
@@ -84,6 +85,7 @@ function deploymentForm(panel, snapshot, review, cancel, instance) {
   for (const input of [connection, app, project, port]) input.disabled = !!instance;
   const rollback = instance?.images.filter(d => d !== instance.image) ?? [];
   const choices = instance ? ['verify','update','restart', ...(rollback.length ? ['rollback'] : [])] : ['install'];
+  if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api');
   const action = field(grid, 'VPS 操作', choices.map(a => [a,actions[a]]));
   const image = field(grid, '镜像摘要 SHA256'), history = field(grid, '历史镜像', rollback.map(d => [d,d]));
   action.onchange = () => {
@@ -138,25 +140,36 @@ export function sshPanel(session, page) {
     return perform(async () => {
       const { plan, expiresAt, confirmation } = await call('preview', draft);
       const host = snapshot.hosts.find(h => h.id === plan.connection && h.revision === plan.revision);
-      if (!host || plan.taskId !== draft.taskId || plan.image !== draft.image) throw new Error('stale');
-      const cancel = button('取消预览', render), controls = el('div','','actions');
+      if (!host || plan.taskId !== draft.taskId || plan.image !== draft.image || plan.action !== draft.action ||
+          plan.connection !== draft.connection || plan.project !== draft.project || plan.port !== draft.port ||
+          plan.profile.id !== draft.app) throw new Error('stale');
+      const rotate = plan.action === 'rotate-api', verifyApi = plan.action === 'verify-api';
+      const cancel = button('取消预览', () => { notice.textContent = ''; render(); }), controls = el('div','','actions');
       content.replaceChildren(el('h3',`${actions[plan.action]} · ${target(host)}`), el('p',host.fingerprint),
         el('p',`${plan.project} · 127.0.0.1:${plan.port} · ${plan.profile.repository}@${plan.image}`));
       if (plan.previous) content.append(el('p','当前镜像 '+plan.previous));
       let keys;
-      if (plan.action === 'install' && plan.profile.service === 'gateway') {
-        content.append(el('p','将创建独立数据卷、PostgreSQL、Redis 与 Gateway。'));
+      if (rotate || (plan.action === 'install' && plan.profile.service === 'gateway')) {
+        content.append(rotate ? el('p','将重建 Gateway，服务可能短暂中断。旧 API 密钥将失效。','danger') :
+          el('p','将创建独立数据卷、PostgreSQL、Redis 与 Gateway。'));
         const grid = el('div','','form-grid'); content.append(grid);
-        keys = [field(grid,'管理令牌（32–128 位）','password'), field(grid,'API 密钥（32–128 位）','password')];
-      } else if (plan.action !== 'verify') content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
-      controls.append(cancel, button('确认 SSH 部署', () => {
+        keys = rotate ? [field(grid,'新 API 密钥（32–128 位）','password'),field(grid,'重复新 API 密钥','password')] :
+          [field(grid,'管理令牌（32–128 位）','password'), field(grid,'API 密钥（32–128 位）','password')];
+      } else if (plan.action !== 'verify' && !verifyApi) content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
+      const confirm = button(rotate ? '确认轮换 API 密钥' : verifyApi ? '确认核验 API 鉴权' : '确认 SSH 部署', () => {
         if (Date.now() >= expiresAt) { render(); notice.textContent = '预览已过期'; return; }
-        const credentials = keys ? { management:keys[0].value, apiKey:keys[1].value } : null;
-        if (keys && (credentials.management === credentials.apiKey || keys.some(k => !/^[a-zA-Z0-9_-]{32,128}$/.test(k.value)))) {
-          notice.textContent = '密钥必须不同，限 32–128 位字母、数字、下划线或短横线。'; return;
+        if (keys && keys.some(k => !/^[a-zA-Z0-9_-]{32,128}$/.test(k.value))) {
+          notice.textContent = '密钥限 32–128 位字母、数字、下划线或短横线。'; return;
         }
+        if (keys && (keys[0].value === keys[1].value) !== rotate) {
+          notice.textContent = rotate ? '两次输入的新密钥不一致。' : '管理令牌和 API 密钥必须不同。'; return;
+        }
+        const credentials = keys ? { ...(rotate ? {} : { management:keys[0].value }), apiKey:keys[1].value } : null;
+        for (const k of keys ?? []) k.value = '';
         content.replaceChildren(); save('submit', { plan, expiresAt, confirmation, credentials }, plan.taskId);
-      }));
+      });
+      if (rotate) confirm.className = 'danger';
+      controls.append(cancel,confirm);
       content.append(el('p',`${plan.taskId} · ${new Date(expiresAt).toLocaleTimeString()} 到期`), controls);
       requestAnimationFrame(() => cancel.focus());
     });
@@ -186,7 +199,9 @@ export function sshPanel(session, page) {
       if (host.status === 'ready') content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,item)));
     }
     for (const { plan, status, created } of snapshot.tasks) {
-      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]} · ${states[status]} · ${plan.taskId}`));
+      const api = ['rotate-api','verify-api'].includes(plan.action);
+      const label = api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
+      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]} · ${label} · ${plan.taskId}`));
       if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
       if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {
         content.append(button('核对原任务', () => save('reconcile',{taskId:plan.taskId})));

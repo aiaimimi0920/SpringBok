@@ -9,6 +9,7 @@ import { executeSsh } from './ssh-client.mjs';
 const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
 const active = ['queued', 'running', 'executing'];
+const apiAction = action => ['verify-api','rotate-api'].includes(action);
 const row = (sql, id) => sql.exec('SELECT * FROM ssh_tasks WHERE id=?', id).toArray()[0];
 const busy = sql => sql.exec("SELECT * FROM ssh_tasks WHERE status IN ('queued','running','executing') LIMIT 1").toArray()[0];
 function select(sql, env, draft) {
@@ -29,6 +30,7 @@ function select(sql, env, draft) {
     if (action === 'rollback') need(image !== prior.image && sql.exec(
       "SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.image')=? LIMIT 1", key, image).toArray().length);
     else if (action === 'update') need(image !== prior.image);
+    else if (apiAction(action)) need(profile.id === 'gateway-standalone' && image === prior.image);
     else need(['verify','restart'].includes(action) && image === prior.image);
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
@@ -37,8 +39,8 @@ function select(sql, env, draft) {
 const draftOf = p => ({ connection: p.connection, project: p.project, action: p.action,
   image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId });
 function validateSecrets(plan, credentials) {
-  if (plan.action !== 'install' || plan.profile.service !== 'gateway') return need(credentials === null);
-  exact(credentials, ['management','apiKey']);
+  if (plan.profile.id !== 'gateway-standalone' || !['install','rotate-api'].includes(plan.action)) return need(credentials === null);
+  exact(credentials, plan.action === 'install' ? ['management','apiKey'] : ['apiKey']);
   need(credentials.management !== credentials.apiKey && Object.values(credentials).every(v =>
     typeof v === 'string' && /^[a-zA-Z0-9_-]{32,128}$/.test(v)));
 }
@@ -46,7 +48,9 @@ function transition(sql, id, from, to) {
   need(sql.exec('UPDATE ssh_tasks SET status=?,sealed=NULL WHERE id=? AND status=?', to, id, from).rowsWritten === 1);
 }
 function receipt(plan, value) {
-  exact(value, ['taskId','instance','image','status']);
+  const api = apiAction(plan.action);
+  exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : [])]);
+  if (api) need(value.apiAuth === (plan.action === 'rotate-api' ? 'rotated' : 'verified'));
   need(value.taskId === plan.taskId && value.instance === plan.instance && value.image === plan.image && value.status === 'healthy');
 }
 

@@ -1,3 +1,23 @@
+// Run inside the verified container, never against a host port that could be rebound.
+// The expected key and optional retired key arrive via stdin, not exec arguments.
+export const gatewayProbe = String.raw`
+async function check() {
+  const [current, retired] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+  if (!current || process.env.GATEWAY_API_KEY !== current) throw new Error();
+  const rejected = retired ?? require('node:crypto').randomUUID();
+  const requests = [[null, 401], [current, 200], [rejected, 401]];
+  for (const [key, expected] of requests) {
+    const result = await fetch('http://127.0.0.1:4200/v1/models', {
+      redirect:'error', signal:AbortSignal.timeout(3500), headers:key ? { authorization:'Bearer '+key } : {},
+    });
+    await result.body?.cancel();
+    if (result.status !== expected) throw new Error();
+  }
+  process.stdout.write('verified');
+}
+check().catch(() => process.exit(1));
+`;
+
 // Single fixed program. SSH invokes the login shell, so no plan or secret goes in the command.
 // JSON on stdin is data only. Docker runs with an argv array and a fixed local socket.
 export const remoteProgram = String.raw`
@@ -15,9 +35,9 @@ def need(ok):
     if not ok:
         raise ValueError('precondition')
 
-def docker(*args, cwd=None, timeout=15):
+def docker(*args, cwd=None, timeout=15, payload=None):
     return subprocess.run(['/usr/bin/docker', *args], check=True, cwd=cwd, env=env,
-        timeout=timeout, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=timeout, stdin=subprocess.DEVNULL if payload is None else None, input=payload, stderr=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True).stdout.strip()
 
 def image_matches(target, refs):
@@ -133,6 +153,31 @@ def compose(*args):
     docker('compose', '--project-name', project, '--env-file', '.env', '-f', 'docker-compose.yml',
         '-f', override.name, *args, cwd=root, timeout=200)
 
+def check_api(cid, current, retired=None):
+    probe = ${JSON.stringify(gatewayProbe)}
+    need(docker('exec', '-i', cid, 'node', '-e', probe, payload=json.dumps([current, retired])) == 'verified')
+
+def api_config():
+    text = owned(root/'.env').read_text(encoding='utf8')
+    lines = text.splitlines()
+    values = dict(line.split('=', 1) for line in lines)
+    current = values['GATEWAY_API_KEY']
+    need(len(lines) == len(values) and re.fullmatch('[a-zA-Z0-9_-]{32,128}', current))
+    need(values['GATEWAY_CONSOLE_REMOTE_ACCESS'] == 'false' and values['GATEWAY_BIND_HOST'] == '127.0.0.1')
+    return current, values
+
+def change_key(task, values, replacement):
+    values['GATEWAY_API_KEY'] = replacement
+    staged, manifest = root/(task+'.env'), root/(task+'.checks')
+    write(staged, ''.join(k+'='+v+'\n' for k,v in values.items()))
+    checks = read(root/'checks')
+    checks['.env'] = file_hash(staged)
+    write(manifest, json.dumps(checks))
+    # Each rename is atomic. An interruption between them fails match() closed.
+    os.replace(staged, root/'.env')
+    os.replace(manifest, root/'checks')
+    match()
+
 def run():
     global project, root, instance, plan, profile, label, images, identity, app, override, started
     ready()
@@ -145,6 +190,12 @@ def run():
     root = home/('.springbok-'+project)
     label = 'label=com.docker.compose.project='+project
     app = profile['service']
+    api = action in ('verify-api','rotate-api')
+    rotate = action == 'rotate-api'
+    if api:
+        need(profile['id'] == 'gateway-standalone' and app == 'gateway' and plan['previous'] == plan['image'])
+    else:
+        need(action in ('install','update','rollback','restart','verify'))
     identity = [instance, project, plan['port'], profile]
     images = dict(profile['dependencies'])
     images[app] = profile['repository']+'@'+(plan['previous'] or plan['image'])
@@ -159,12 +210,30 @@ def run():
             proof = read(receipt)
             images[app] = profile['repository']+'@'+plan['image']
             need(proof['ids'] == inventory() and proof['plan'] == plan)
+            if api:
+                need(proof['envHash'] == file_hash(root/'.env'))
+                check_api(proof['ids'][app], api_config()[0])
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
     if mode == 'inspect':
         return {'status':'ready'}
     need(mode == 'apply')
+    if api:
+        current, values = api_config()
+        if rotate:
+            credentials = request['credentials']
+            need(set(credentials) == {'apiKey'})
+            replacement = credentials['apiKey']
+            need(re.fullmatch('[a-zA-Z0-9_-]{32,128}', replacement) and replacement not in values.values())
+            # A running container can outlive a removed local repository reference.
+            image_id = docker('image', 'inspect', '--format', '{{.Id}}', images[app])
+            need(image_id and image_id == docker('inspect', '--type', 'container', '--format', '{{.Image}}', old[app]))
+        else:
+            need(request['credentials'] is None)
+        check_api(old[app], current)
+        match()
+        need(inventory() == old and api_config()[1] == values)
     # Fetch before reserving a directory. Registry failures cannot strand an empty installation.
     if action in ('install','update','rollback'):
         targets = [profile['repository']+'@'+plan['image']]
@@ -184,11 +253,15 @@ def run():
         setup()
     write(root/(task+'.started'), task)
     images[app] = profile['repository']+'@'+plan['image']
-    if action != 'verify':
+    if action not in ('verify','verify-api'):
         services = {s:{'image':image, 'labels':{'springbok.instance':instance}} for s,image in images.items()}
         write(override, json.dumps({'services':services}))
         if action == 'restart':
             compose('restart', '--no-deps', app)
+        elif rotate:
+            change_key(task, values, replacement)
+            compose('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '150',
+                '--force-recreate', '--no-deps', app)
         else:
             initial = action == 'install'
             compose('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '150',
@@ -200,9 +273,18 @@ def run():
                 break
             time.sleep(2)
     ids = inventory()
-    need(all(ids[s] == cid for s,cid in old.items() if s != app or action in ('verify','restart')))
+    need(all(ids[s] == cid for s,cid in old.items() if s != app or action in ('verify','verify-api','restart')))
     result = {'status':'healthy', 'taskId':task, 'instance':instance, 'image':plan['image']}
-    write(receipt, json.dumps(dict(plan=plan, ids=ids, result=result)))
+    proof = dict(plan=plan, ids=ids, result=result)
+    if api:
+        if rotate:
+            need(ids[app] != old[app])
+            check_api(ids[app], replacement, current)
+        match()
+        need(inventory() == ids and api_config()[1] == values)
+        proof['envHash'] = file_hash(root/'.env')
+        result['apiAuth'] = 'rotated' if rotate else 'verified'
+    write(receipt, json.dumps(proof))
     return result
 
 try:

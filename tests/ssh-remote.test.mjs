@@ -99,8 +99,10 @@ test('SSH remote ownership, conflict, interrupted preparation, install and guard
   assert.equal(result.status,0,result.stderr);
   if (!source) return;
   assert.deepEqual(JSON.parse(readFileSync(join(source,'springbok.ssh.json'))),gateway);
+  const template = readFileSync(join(source,'docker-compose.yml'),'utf8').replaceAll('\r\n','\n');
+  assert.equal(template, files['docker-compose.yml']);
   const cwd=mkdtempSync(join(tmpdir(),'ssh-compose-'));
-  writeFileSync(join(cwd,'docker-compose.yml'),files['docker-compose.yml']);
+  writeFileSync(join(cwd,'docker-compose.yml'),template);
   writeFileSync(join(cwd,'.env'),'GATEWAY_BIND_HOST=127.0.0.1\nGATEWAY_MANAGEMENT_TOKEN='+crypto.randomUUID()+'\n');
   const rendered=spawnSync('docker',['compose','-p','sb-fresh','-f','docker-compose.yml','-f','-','config','--format','json'],{
     cwd, input:result.stdout,encoding:'utf8',timeout:30000,

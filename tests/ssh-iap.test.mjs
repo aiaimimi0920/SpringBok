@@ -41,7 +41,7 @@ test('IAP signs a short assertion and upgrades only the fixed VM endpoint, then 
     const dest = new URL(url);
     assert.equal(dest.origin+dest.pathname,'https://tunnel.cloudproxy.app/v4/connect');
     assert.deepEqual(Object.fromEntries(dest.searchParams),{...iap,port:'22',interface:'nic0',newWebsocket:'True'});
-    assert.deepEqual(options.headers,{Upgrade:'websocket',Authorization:'Bearer only-in-header','Sec-WebSocket-Protocol':protocol});
+    assert.deepEqual(options.headers,{Upgrade:'websocket',Origin:'bot:iap-tunneler',Authorization:'Bearer only-in-header','Sec-WebSocket-Protocol':protocol});
     return { status:101, webSocket:ws, headers:new Headers({'Sec-WebSocket-Protocol':protocol}) };
   });
   assert.equal(ws.binaryType,'arraybuffer');

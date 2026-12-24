@@ -79,7 +79,9 @@ export async function openIap({ project, zone, instance }, identity, transport =
   try {
     response = await transport(`https://tunnel.cloudproxy.app/v4/connect?${query}`, {
       redirect:'manual', signal:controller.signal,
-      headers:{ Upgrade:'websocket', 'Sec-WebSocket-Protocol':protocol, Authorization:`Bearer ${token}` },
+      // Google Cloud SDK iap_tunnel_websocket_helper.TUNNEL_CLOUDPROXY_ORIGIN.
+      // A 101 without this client origin is followed by close 4021 before SSH.
+      headers:{ Upgrade:'websocket', Origin:'bot:iap-tunneler', 'Sec-WebSocket-Protocol':protocol, Authorization:`Bearer ${token}` },
     });
   } finally { clearTimeout(timer); }
   const ws = response.webSocket;

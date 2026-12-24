@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+**VPS-04 · Codex**：修复真实 IAP v4 升级时的 `4021 invalid origin`。仅为固定 Google 隧道发送官方 CLI 的客户端 Origin。真实 IAP 对照已收到 SSH 握手数据，回归测试先红后绿，定向 8 项和 workerd 直连、模拟 IAP 回环通过。不扩大 IAM 权限，不改公网 SSH、旧服务或流量。真实 Workers 托管连接及新栈回执单独核对。
+
 **VPS-03 · Codex（本地实现，默认关闭）**：SSH 主动推送支持公网直连或 [Google Cloud IAP](../ai-docs/vps.md)，专用服务账号加密托管，可独立轮换；精确核对仓库、摘要及 Linux 架构后复用 Docker 缓存。只管理自建实例。协议、保险库与任务测试、workerd 直连及模拟 IAP 的 Paramiko 握手、Chrome 窄屏和四页回归、模拟 Docker 与 Gateway 跨仓渲染通过。Windows 云测 320 通过、25 失败（含 Linux 限定），Linux 本地 LF 合同 474 通过、14 跳过、1 失败（缺 systemd-analyze），完整结果见 PR。未发布、未配置 IAM 或 SSH 账号、未切换现有服务。下一步另获授权后验证真实 Workers 至 IAP 链路、部署用户的镜像权限和隔离新栈。
 
 **SBA-NA-01 · Codex（本地实现）**：NAccount 沿用已支持 pipeline 的固定 Windows 执行器；允许运维方按单仓单环境[选择全量制品](../ai-docs/validation.md)，保留预检、索引和签名前复核。其他目标不变，不重放任务。主线和现网基线叠加改动各通过定向 11 项，文档 6 项、示例及 13 页构建通过。Windows 全量单测 356 通过、114 失败、17 跳过（含 Linux 限定、文件校验和挂起后终止的 HTTP 夹具），云测 319 通过、25 失败（节点、凭据和日志等），Linux 以 PR 检查为准。下一步核对上线范围、原实例更新回执和独立验证，不能据此推断真实登录与邮件通过。

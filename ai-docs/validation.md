@@ -25,6 +25,8 @@ node pages/check-example.mjs /absolute/path/to/your-service
 {"mode":"required","repositories":[{"repository":"example/service","repositoryId":123,"workflowId":456,"workflowBlobSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
 ```
 
+仅 `selected` 的仓库条目可额外声明 `"environment":"pilot"`，值为单个完整环境名（`[a-z][a-z0-9-]{1,62}`），不是前缀、通配符或权限边界。省略时仍覆盖该仓库所有环境；`required` 不接受此字段。目标环境内即使候选没有 `pipeline` 也要预检。其他环境继续允许未声明 `pipeline` 的旧应用按原流程维护，声明了 `pipeline` 则报 `preflight-required`，不得降级重编。按实际部署目标匹配，预升级使用独立测试环境，修复与恢复使用已有计划环境。预检调度与发布器核对的是仓库和提交，不授予任何环境的部署许可。
+
 1. 运维者审阅应用仓库 `.github/workflows/sba-preflight.yml` 及其调用的脚本、依赖和工具链。必须校验所选提交与实际检出的 HEAD 一致，按正式环境构建，关键步骤不能条件跳过或忽略失败。禁止生产凭据、写权限、OIDC、持久化检出凭据及不可信缓存。固定依赖版本。用 `git rev-parse <approved-sha>:.github/workflows/sba-preflight.yml` 取 **Git blob SHA**，不是提交 SHA；工作流变更后需重新审阅。两个数字分别是应用仓库和该工作流的 GitHub ID。
 2. 默认在目标提交独立执行该工作流。平台通过应用 GitHub 连接读取 Git 树与 Actions 记录（需要 Contents、Actions 读取权限），不会向其传递部署秘密。平台核验的是指定工作流的运行结果，不能仅凭成功状态证明每个脚本都正确执行或仓库未自行注入秘密。
 3. 新建、升级、预升级和修复候选在计划和首次提交时均检查：普通文件及固定 blob、同仓库和提交、指定工作流按 `workflow_dispatch` 和 `head_sha` 查询的首条记录、首次尝试、无关联 PR、创建不超过 24 小时且已成功。普通 CI、重跑、排队及失败不算通过，不向前寻找旧成功。计划摘要绑定 `repositoryId`、`workflowId`、`workflowBlobSha`、`sourceSha`、`runId`、`createdAt`（毫秒）。

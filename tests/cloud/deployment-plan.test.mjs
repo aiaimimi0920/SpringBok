@@ -22,6 +22,22 @@ test('preflight is read-only, bound to confirmation, checked before reservation 
     assert.equal(state.dispatches,1);assert.equal((await machine()).status,200);
   }finally{await f.close();}
 });
+test('scoped pilot checks the environment again at submit without blocking the legacy service',async()=>{
+  const policy=JSON.parse(preflightBindings.SBA_PREFLIGHT_POLICY);
+  policy.mode='selected';policy.repositories[0].environment='pilot';
+  const {f,state,input,post,submit}=await connectedFixture({SBA_PREFLIGHT_POLICY:JSON.stringify(policy)});
+  try{
+    const proof=mockPreflight(state),pilot={...input,environment:'pilot'};
+    proof.conclusion='failure';
+    const legacy=await post(input);assert.equal(legacy.status,200,legacy.text);
+    assert.equal(legacy.json().plan.application.preflight,undefined);
+    assert.equal((await post(pilot)).json().error,'preflight-not-passed');
+    proof.conclusion='success';const signed=await post(pilot);assert.equal(signed.status,200,signed.text);
+    assert.equal(signed.json().plan.application.preflight.runId,proof.id);
+    proof.conclusion='failure';assert.equal((await submit(signed.json())).json().error,'preflight-not-passed');
+    assert.equal(state.dispatches,0);
+  }finally{await f.close();}
+});
 test('fixed-SHA declaration produces source- and revision-bound public preview without dispatch',async()=>{
   const {f,state,input,post,resource}=await deploymentFixture();try{
     const app=await post({action:'application',github:input.github,sourceSha:input.sourceSha});assert.equal(app.status,200,app.text);assert.equal(app.json().repository,'owner/repo');

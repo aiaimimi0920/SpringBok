@@ -37,7 +37,7 @@ export async function serviceRepairDraft(vault, owner, input) {
   const connections = resolveInstanceConnections(vault, old);
   const candidate = await vault.deploymentDraft(owner, { action: 'application', github: connections.github,
     repository: old.application.repository, sourceSha: input.sourceSha });
-  const application = await withPreflight(vault, owner, connections.github, candidate);
+  const application = await withPreflight(vault, owner, connections.github, candidate, old.policy.environment);
   requireSba(application.manifest.schemaVersion === 3 && application.manifest.id === old.application.manifest.id &&
     application.repository === old.application.repository && compareVersions(application.manifest.version, job.request.applicationVersion) > 0 &&
     input.sourceSha !== job.request.sourceSha && canonicalSba(application.declaration) === canonicalSba(old.application.declaration));

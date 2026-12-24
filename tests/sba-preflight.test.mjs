@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { preflightRule, verifyPreflight } from '../cloud/deployment-preflight.mjs';
+import { deploymentRule, preflightRule, verifyPreflight } from '../cloud/deployment-preflight.mjs';
 
 const rule = {repository:'owner/repo',repositoryId:2,workflowId:314,workflowBlobSha:'d'.repeat(40)};
 const sourceSha = 'b'.repeat(40), now = Date.parse('2026-03-03T12:00:00Z');
@@ -23,6 +23,19 @@ test('preflight is operator-controlled and malformed entries cannot silently opt
   for(const entries of [[],[rule,other],[rule,{...rule,repository:'Owner/Repo',repositoryId:3}],
     ...[{repository:'a/..'},{workflowId:'1'},{repositoryId:0},{workflowBlobSha:sourceSha.toUpperCase()},{extra:true}].map(p=>[{...rule,...p}])])
     assert.throws(()=>read('selected',entries),/preflight-policy-invalid/);
+});
+test('selected pilot cannot relax required policy or move pipeline deployments outside its environment',()=>{
+  const policy=(environment,mode='selected')=>JSON.stringify({mode,repositories:[{...rule,environment}]});
+  const app={repository:rule.repository,manifest:{}},raw=policy('pilot');
+  assert.equal(deploymentRule(raw,app,'pilot').workflowId,rule.workflowId);
+  assert.equal(deploymentRule(raw,app,'pilot-other'),null);
+  assert.throws(()=>deploymentRule(raw,app));
+  for(const value of [null,'','*','PILOT',['pilot'],'a'.repeat(64)])
+    assert.throws(()=>preflightRule(policy(value),'other/app'),/preflight-policy-invalid/);
+  assert.throws(()=>preflightRule(policy('pilot','required'),app.repository),/preflight-policy-invalid/);
+  app.manifest.pipeline={};
+  assert.throws(()=>deploymentRule(raw,app,'prod'),/preflight-required/);
+  assert.equal(deploymentRule(raw,app,'pilot').environment,'pilot');
 });
 test('only a fresh exact dispatch is evidence; never expose provider text',()=>{
   assert.deepEqual(verify({}),{repositoryId:2,workflowId:314,workflowBlobSha:rule.workflowBlobSha,sourceSha,runId:123,createdAt:now-3600000});

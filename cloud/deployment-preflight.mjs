@@ -6,6 +6,7 @@ import { connectionReference } from './deployment-contract.mjs';
 
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const path = '.github/workflows/sba-preflight.yml';
+const validEnvironment = value => typeof value === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(value);
 
 // Trust is configured by the operator, never by a candidate commit or plan input.
 export function preflightRule(raw, repository) {
@@ -18,7 +19,9 @@ export function preflightRule(raw, repository) {
       policy.repositories.length > 0 && policy.repositories.length <= 100);
     const names = new Set(), ids = new Set();
     for (const rule of policy.repositories) {
-      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha']);
+      const scoped = Object.hasOwn(rule,'environment');
+      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha', ...(scoped ? ['environment'] : [])]);
+      requireSba(!scoped || (policy.mode === 'selected' && validEnvironment(rule.environment)));
       requireSba(serviceRepository(rule.repository) && positive(rule.repositoryId) && positive(rule.workflowId) &&
         typeof rule.workflowBlobSha === 'string' && /^[a-f0-9]{40}$/.test(rule.workflowBlobSha) &&
         !names.has(rule.repository.toLowerCase()) && !ids.has(rule.repositoryId));
@@ -49,9 +52,20 @@ export function verifyPreflight(rule, sourceSha, { blob, runs }, now = Date.now(
     sourceSha, runId: run.id, createdAt: started };
 }
 
-export async function withPreflight(vault, owner, reference, application) {
+// Discovery and the publisher verify repository identity. Deployment additionally
+// checks the actual target, both at planning and when validating the signed plan.
+export function deploymentRule(raw, application, environment) {
+  const rule = preflightRule(raw, application.repository);
+  if (!rule?.environment) return rule;
+  requireSba(validEnvironment(environment));
+  if (rule.environment === environment) return rule;
+  requirePlan(!application.manifest.pipeline, 'preflight-required');
+  return null;
+}
+
+export async function withPreflight(vault, owner, reference, application, environment) {
   const { repository, sourceSha } = application;
-  const rule = preflightRule(vault.env.SBA_PREFLIGHT_POLICY, repository);
+  const rule = deploymentRule(vault.env.SBA_PREFLIGHT_POLICY, application, environment);
   if (!rule) return application;
   const { row, sealed } = vault.activeConnection(reference.id, reference.revision);
   requireSba(applicationRepository(row, repository) === repository);

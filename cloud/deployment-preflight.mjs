@@ -21,7 +21,10 @@ export function preflightRule(raw, repository) {
     for (const rule of policy.repositories) {
       const scoped = Object.hasOwn(rule,'environment');
       const multi = Object.hasOwn(rule,'environments');
-      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha', ...(scoped ? ['environment'] : multi ? ['environments'] : [])]);
+      const explicitMode = Object.hasOwn(rule, 'moduleMode');
+      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha',
+        ...(scoped ? ['environment'] : multi ? ['environments'] : []), ...(explicitMode ? ['moduleMode'] : [])]);
+      requireSba(!explicitMode || (scoped && rule.moduleMode === 'full'));
       requireSba(!multi || (policy.mode === 'selected' && Array.isArray(rule.environments) &&
         rule.environments.length > 0 && rule.environments.length <= 32 && rule.environments.every(validEnvironment) &&
         new Set(rule.environments).size === rule.environments.length));

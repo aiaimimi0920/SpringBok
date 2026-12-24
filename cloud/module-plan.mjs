@@ -18,7 +18,9 @@ export async function modulePlan(env,plan) {
   let artifacts;
   try { artifacts=await readBuild(env.SBA_BUILDS,identity); } catch { throw new Error('build-proof-unavailable'); }
   const key=await buildKey(identity), result={buildKey:key,runId:identity.runId,artifacts,skip:[],observationDigest:null};
-  if (operation?.action!=='update' || operation.domainMigration || !env.SBA_ENGINE) return result;
+  // An operator can exclude one target from a shared, application-specific engine.
+  // Decide before contacting it: a failed observation must never fall back to full.
+  if (operation?.action!=='update' || operation.domainMigration || !env.SBA_ENGINE || rule.moduleMode==='full') return result;
   const modules=identity.pipeline.modules;
   const input={instanceId:operation.instanceId,previousTaskId:operation.previousTaskId,previousResultDigest:operation.previousResultDigest,
     repository:application.repository,sourceSha:application.sourceSha,environment:policy.environment,

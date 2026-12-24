@@ -4,7 +4,7 @@ import engine, {edge,modules,singleModule} from '../pilots/easyproxy/engine.mjs'
 import publisher,{publishEdge} from '../pilots/easyproxy/publish.mjs';
 import {sbaDigest} from '../cloud/sba-control.mjs';
 import {modulePlan,recheckModules} from '../cloud/module-plan.mjs';
-import {loadArtifact} from '../sdk/builds.mjs';
+import {loadArtifact,publishBuild} from '../sdk/builds.mjs';
 import {hashBytes} from '../src/sba/pipeline.mjs';
 
 const bytes=new TextEncoder().encode('export default {};\r\n');
@@ -91,4 +91,29 @@ test('publisher -> control plan -> independent provider -> before-permit recheck
   plan.application.executionPlan=await modulePlan(env,plan);
   assert.deepEqual(plan.application.executionPlan.skip,['edge-code']);
   await recheckModules(env,plan);drift=true;await assert.rejects(recheckModules(env,plan));
+});
+
+test('a second target uses its approved full build without changing the shared engine route',async()=>{
+  const {args}=fixture();await publishEdge(args);
+  const other={...rule,repository:'owner/second',repositoryId:23,workflowId:24};
+  const target={...other,environment:'prod',moduleMode:'full'};
+  const policy=JSON.stringify({mode:'selected',repositories:[rule,target]});
+  let calls=0;
+  const env={SBA_BUILDS:args.bucket,SBA_PREFLIGHT_POLICY:policy,SBA_ENGINE:{fetch(){calls++;throw Error('engine down');}}};
+  const planFor=r=>({configuration:{},policy:{environment:'prod'},operation:{action:'update',instanceId:config.instanceId,
+    previousTaskId:'dc-'+'2'.repeat(32),previousResultDigest:'0'.repeat(64)},application:{repository:r.repository,sourceSha,
+    manifest:{pipeline},preflight:{...r,sourceSha,runId:42,createdAt:Date.now()}}});
+  const plan=planFor(other);
+  await assert.rejects(modulePlan(env,plan),/build-proof-unavailable/);
+  const key=await publishBuild(args.bucket,{...other,sourceSha,runId:42,pipeline},{[edge.id]:bytes});
+  plan.application.executionPlan=await modulePlan(env,plan);
+  assert.deepEqual(plan.application.executionPlan,{buildKey:key,runId:42,skip:[],observationDigest:null,
+    artifacts:[{id:edge.id,size:bytes.length,sha256:expectedSha256}]});
+  await recheckModules(env,plan);
+  await assert.rejects(modulePlan(env,{...plan,policy:{environment:'prod-other'}}),/preflight-required/);
+  assert.equal(calls,0);
+  await assert.rejects(modulePlan(env,planFor(rule)),/engine down/);
+  env.SBA_PREFLIGHT_POLICY=JSON.stringify({mode:'selected',repositories:[rule,other]});
+  await assert.rejects(recheckModules(env,plan),/engine down/);
+  assert.equal(calls,2);
 });

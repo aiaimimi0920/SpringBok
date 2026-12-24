@@ -22,7 +22,7 @@ export function resolveInstanceConnections(vault, old) {
   return connections;
 }
 
-export const continuesInstance = plan => ['update', 'destroy-preview', 'repair'].includes(plan.operation?.action);
+export const continuesInstance = plan => ['update', 'destroy-preview', 'repair', 'recover'].includes(plan.operation?.action);
 export const createsResources = plan => !!plan.accounts && !continuesInstance(plan);
 export const completedPreview = (plan, job) => !!plan.previewOf &&
   (plan.operation?.action === 'preview' || repairedPreview(job?.request ?? {})) &&

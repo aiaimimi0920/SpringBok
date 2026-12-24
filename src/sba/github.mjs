@@ -196,5 +196,9 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     if (run.status !== 'completed' || run.conclusion !== 'success') fail('SBA_GITHUB_RUN_NOT_SUCCESSFUL');
     return { runId, requestDigest: binding.requestDigest, executorSha: c.executorSha };
   }
-  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun });
+  async function runEnded(runId, request, manifest) {
+    const { run } = await readRun(runId, request, manifest);
+    return run.status === 'completed' && ['success','failure','cancelled','timed_out'].includes(run.conclusion);
+  }
+  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun, runEnded });
 }

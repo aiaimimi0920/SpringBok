@@ -22,6 +22,7 @@ export async function adminFixture(overrides = {}, { entryPoint, telemetry = fal
   const options = { name: 'springbok-admin-test', modules: true, script, compatibilityDate: '2026-07-30', host: '127.0.0.1', port: 0,
     durableObjects: { ...(connections ? { CONNECTIONS: { className: 'ConnectionVault', useSQLite: true } } : {}), TARGET: { className: 'TargetMailbox', useSQLite: true }, REGISTRY: { className: 'OwnerCatalog', useSQLite: true }, NODES: { className: 'NodeMailbox', useSQLite: true }, ...(sba ? { SBA_TASKS: { className: 'SbaDeployment', useSQLite: true }, CONNECTED_TASKS: { className: 'ConnectedDeployment', useSQLite: true }, DEPLOYMENT_LOCKS: { className: 'DeploymentLocks', useSQLite: true } } : {}), ...(telemetry ? { TELEMETRY: { className: 'NodeTelemetry', useSQLite: true } } : {}) }, resourcePersistencePath: join(directory, 'state'),
     assets: { routerConfig: { has_user_worker: true }, directory: join(root, 'public/cloud-admin'), binding: 'ASSETS', run_worker_first: true }, telemetry: { enabled: false }, cf: false, logRequests: false, bindings,
+    serviceBindings: { SBA_ENGINE: request => fixture.engine ? fixture.engine(request) : new Response(null,{status:503}) },
     outboundService: async request => {
       fixture.keyCalls++;
       if (request.url !== `${issuer}/cdn-cgi/access/certs`) return outbound ? outbound(request, { jwk, fixture }) : new Response(null, { status: 503 });

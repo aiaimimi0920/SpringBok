@@ -28,8 +28,9 @@ Core/Mongo/Periphery 作为首条产品链”的设计，不再将该方案作�
 但不再接收新检查点；不能在有依赖写前确认的在途任务时切换。先部署兼容控制面，
 再按授权更新固定执行器，最后由应用选择接入。现场版本摘要是应用报告，不是供应商证明。
 
-后续恢复设计必须区分任务核对、应用续跑与业务锁交接：原执行器已结束、业务状态实查、
-资源版本一致、条件写入及单独确认缺一不可。心跳丢失仅提示异常，不是释放依据。
+`ENABLE_SERVICE_RECOVERY=yes` 另需由运营方绑定私有 Service Binding `SBA_ENGINE`。它是独立信任根；不得发布公网路由或交给部署候选实现。`cloud/service-recovery.mjs` 在检查、计划、确认和领取时实查，`cloud/engine-adapter.mjs` 固定 POST `/inspect` 和 `/transfer`。请求 `{nonce,binding,input}`，binding 为规范化 input 摘要，响应 `{nonce,binding,output}`，最多 16 KiB。`inspect` 按实例白名单核对资源归属、全部业务版本、后台子进程停止和回退兼容性，返回 `{writer,lockDigest,quiescent,versions,disposition,rollbackSha}`，disposition 为 unchanged/partial/committed/conflict。版本与检查点使用同一公开摘要语义。首次部署的实例 ID 是原任务 ID。
+
+`transfer` 只能按原版本条件接管，使用 `sdk/r2-writer.mjs` 适配专用 R2 协调对象；保持其他字段，所有业务写入者必须遵守同一代际围栏。应用须在任何操作前再查归属和版本。SQLite DO 事务内交接原占用；记录许可、写前意图后才尝试外部 CAS，丢答不重发。多个账号和外部写入并非同一事务，任何未确认都须人工核对，不要以重试代替。禁止对生产历史锁直接套用此适配器。
 产物复用、差异部署和并行须另有可信构建身份、依赖与资源隔离证据，不从阶段成功直接推导。
 
 ## 独立保留的路线

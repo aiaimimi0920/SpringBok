@@ -4,6 +4,7 @@ import { importedDetails } from './service-import.js';
 import { resumePreparation, restartLabel } from './preparation-recovery.js';
 import { retireService } from './service-retirement.js';
 import { observeService } from './service-observation.js';
+import { inspectRecovery } from './service-recovery.js';
 
 export function createServiceList(page) {
   const { $, element, api, pool, request, notice, openDialog, openDeletePreview, openDeleteService } = page;
@@ -145,6 +146,11 @@ export function createServiceList(page) {
           });actions.append(verify);
         }
       }
+      if(state?.canInspect && status!=='unavailable'){
+        const inspect=focusKey(element('button','恢复核对'),id+'/inspect');inspect.type='button';inspect.disabled=!page.session;
+        inspect.onclick=()=>{const version=page.generation;void inspectRecovery(state,inspect,{element,request,refresh:refreshInstances,current:()=>current(version)&&!!page.session});};
+        actions.append(inspect);
+      }
       if(state?.canRepair){
         const repair=focusKey(element('button','修复'),id+'/repair');repair.type='button';repair.disabled=!page.session;
         repair.addEventListener('click',()=>void openDialog(state,repair,'repair'));actions.append(repair);
@@ -156,6 +162,14 @@ export function createServiceList(page) {
         for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
         detailPanel.append(info);
         appendCheckpoints(detailPanel, id + '/checkpoints', state?.checkpoints);
+        if(state?.engine){
+          const {state:phase,heartbeat,history}=state.engine;
+          const data=element('dl');
+          data.append(element('dt','执行状态'),element('dd',phase));
+          if(heartbeat)data.append(element('dt','心跳'),element('dd',new Date(heartbeat).toLocaleString()));
+          for(const event of history)data.append(element('dt',event.phase==='intent'?'交接请求':'已交接'),element('dd',new Date(event.at).toLocaleString()));
+          detailPanel.append(fold(id+'/engine','执行器与锁交接',data));
+        }
         appendDiagnostics(detailPanel, id + '/diagnostics', state?.job?.result, '执行诊断');
         if (state?.observation) {
           const observed = state.observation, proof = element('dl');

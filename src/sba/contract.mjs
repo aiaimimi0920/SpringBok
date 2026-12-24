@@ -3,6 +3,7 @@ import { PREVIEW_ACTIONS, previewAction, validatePreviewContext, validatePreview
 import { validateRepairs, validateRepairContext, validateRepairResult, repairedPreview } from './repair.mjs';
 import { runtimeProfile } from './runtime.mjs';
 import { repairedCleanup } from './cleanup-repair.mjs';
+import { validateRecovery, validateRecoveryResult } from './recovery.mjs';
 export class SbaContractError extends Error {}
 const fail = message => { throw new SbaContractError(message); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -36,6 +37,7 @@ export function validateManifest(value) {
   exact(value.runtime, ['runner', 'powershell', 'python', 'node']);
   try { runtimeProfile(value.runtime); } catch { fail('unsupported SBA runtime'); }
   const actions = value.schemaVersion === 3 ? [...SBA_ACTIONS, ...PREVIEW_ACTIONS, ...(object(value.actions) && Object.hasOwn(value.actions, 'repair') ? ['repair'] : [])] : SBA_ACTIONS;
+  if (value.schemaVersion === 3 && object(value.actions) && Object.hasOwn(value.actions, 'recover')) actions.push('recover');
   exact(value.actions, actions);
   for (const action of actions) {
     exact(value.actions[action], ['timeoutSeconds']);
@@ -50,7 +52,7 @@ export function validateManifest(value) {
 
 export function validateRequest(value, manifest) {
   const app = validateManifest(manifest);
-  exact(value, ['schemaVersion', 'taskId', 'action', 'repository', 'sourceSha', 'applicationId', 'applicationVersion', 'environment', 'configuration', 'previous', ...(previewAction(value.action) || value.action === 'repair' ? ['context'] : [])]);
+  exact(value, ['schemaVersion', 'taskId', 'action', 'repository', 'sourceSha', 'applicationId', 'applicationVersion', 'environment', 'configuration', 'previous', ...(previewAction(value.action) || ['repair','recover'].includes(value.action) ? ['context'] : [])]);
   if (value.schemaVersion !== app.schemaVersion || !identifier(value.taskId) || !Object.hasOwn(app.actions, value.action) ||
       typeof value.repository !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(value.repository) ||
       !sha(value.sourceSha) || !identifier(value.environment)) fail('invalid execution identity');
@@ -68,6 +70,7 @@ export function validateRequest(value, manifest) {
   }
   if (previewAction(value.action)) validatePreviewContext(value);
   if (value.action === 'repair') validateRepairContext(value, app, compareVersions);
+  if (value.action === 'recover') validateRecovery(value, compareVersions);
   return structuredClone(value);
 }
 
@@ -143,5 +146,6 @@ export function validateResult(value, request) {
   if (Object.hasOwn(value, 'diagnostics')) validateDiagnostics(value);
   if (previewAction(request.action)) validatePreviewResult(value, request);
   if (request.action === 'repair') validateRepairResult(value, request);
+  if (request.action === 'recover') validateRecoveryResult(value, request);
   return structuredClone(value);
 }

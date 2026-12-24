@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './engine-recovery.mjs';
 import assert from 'node:assert/strict';
 import { serviceFixture, updatedSha } from './service-fixture.mjs';
 import { previewManifest } from '../sba-preview-fixture.mjs';

@@ -6,6 +6,7 @@ import { importedId } from './service-import.mjs';
 import { deletionInventory } from './service-deletion-provider.mjs';
 import { canVerifyService, verificationState } from './service-verification.mjs';
 import { repairEnabled, repairableJob } from './service-repair.mjs';
+import { recoveryEnabled } from './service-recovery.mjs';
 import { recoverablePreparation } from './preparation-recovery.mjs';
 import { canRestartUpdate } from './unstarted-update-recovery.mjs';
 import { completedPreview } from './service-preview.mjs';
@@ -61,6 +62,10 @@ export async function serviceState(env, vault, owner, input) {
     canUpdate: connectedEnabled(env) && terminal && !previewInstance,
     canRestart: connectedEnabled(env) && canRestartUpdate(plan, record.job) && record.attempts.length < 3,
     canRepair: connectedEnabled(env) && repairEnabled(env) && repairableJob(plan, bundle.job),
+    canInspect: connectedEnabled(env) && recoveryEnabled(env) && !lookup.retirement && !lookup.deletion && !previewInstance &&
+      !plan.operation?.domainMigration && !!plan.application.manifest.actions.recover && !!bundle.job?.permitId &&
+      ['deploy','update','recover'].includes(bundle.job.request.action) && ['unknown','failed'].includes(bundle.job.status) &&
+      !!(bundle.job.result || record.checkpoints),
     canPreview: connectedEnabled(env) && terminal && !previewInstance,
     canDeletePreview: connectedEnabled(env) && completedPreview(plan, record.job),
     testUrls: completedPreview(plan, record.job) ? record.job.result.lifecycle.urls : [],

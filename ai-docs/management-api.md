@@ -81,6 +81,7 @@ if (services.length) {
 | /deployments/restart-plan、/deployments/restart-submit | `{taskId}` 核实未领许可且首次 run 终态失败；去掉 `instance`，比 resume 多回传 `runId`。管理授权也可处理符合条件的预览、清理预览、修复；最多三次重派 |
 | /deployments/import-preview、/deployments/import-submit | `{github, repository, sourceSha, cloudflare, components}`，components 将点分的目标路径映射到 Worker 名；核对后原样回传候选响应，不把声明版本当作已部署版本 |
 | /deployments/observe-plan、/deployments/observe-submit | `{instanceId, previousTaskId}`，独立验证通过后登记现场观察，不改原未知回执；回传 `operationId, plan, expiresAt, confirmation` |
+| /deployments/inspect | `{instanceId, previousTaskId}` 核对已停止的原执行器及业务资源。见[阶段恢复](lifecycle.md)。`plan` 输入 `{action:"recover",instanceId,previousTaskId,mode,evidenceDigest}`，重新审阅后按原 `submit` 提交；不向部署 key 或受限自动化授权。 |
 | /deployments/retire-plan、/deployments/retire-submit | 同上四个确认字段，计划输入 `{instanceId, previousTaskId}`；退役不是云删除 |
 | /deployments/delete-plan、/deployments/delete-submit | `{instanceId, previousTaskId}`，导入实例的 previousTaskId 为 null；上述四个确认字段还必须加布尔 `acceptUnverifiedReferences`，只有明确接受未核实引用风险时才传 true |
 | /deployments/delete-reconcile | `{instanceId, operationId}`，只读核对云端，不再次发出删除 |

@@ -24,7 +24,7 @@ export async function workflowInput(env) {
       !/^[a-f0-9]{64}$/.test(env.SBA_REQUEST_SHA256)) reject();
   if (await sbaDigest(env.SBA_REQUEST_JSON) !== env.SBA_REQUEST_SHA256) reject();
   const request = JSON.parse(env.SBA_REQUEST_JSON);
-  if (!['deploy', 'update', 'verify', 'preview', 'destroy-preview', 'repair'].includes(request.action) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(request.repository) ||
+  if (!['deploy', 'update', 'verify', 'preview', 'destroy-preview', 'repair', 'recover'].includes(request.action) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(request.repository) ||
       !/^[a-f0-9]{40}$/.test(request.sourceSha) || !/^[a-z][a-z0-9-]{1,62}$/.test(request.taskId)) reject();
   const origin = new URL(env.SBA_RUNNER_ORIGIN);
   if (origin.protocol !== 'https:' || origin.origin !== env.SBA_RUNNER_ORIGIN || origin.username || origin.password) reject();
@@ -110,8 +110,21 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
       return readJson(checkpointUrl, { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
         body: JSON.stringify({ taskId: input.request.taskId, requestDigest: permit.requestDigest, permitId: permit.permitId, event }) }, fetchImpl, 256);
     } : undefined;
-  const execution = await execute({ checkout: checked.root, request: input.request, tempRoot: directory,
-    environment: { ...environment, ...permit.secrets }, checkpoint });
+  const heartbeat = new URL('/sba/v2/heartbeat', input.endpoint).href;
+  let timer, finished = false, execution;
+  async function pulse() {
+    try {
+      const bearer = await getIdentity();
+      if (!finished) await readJson(heartbeat, { method:'POST', headers:{ authorization:`Bearer ${bearer}`, 'content-type':'application/json' },
+        body:JSON.stringify({ taskId:input.request.taskId, requestDigest:permit.requestDigest, permitId:permit.permitId }) },fetchImpl,256);
+    } catch { /* Liveness is advisory; missing pulses become STALE_SUSPECTED, never a retry. */ }
+    finally { if (!finished) timer=setTimeout(pulse,30000); }
+  }
+  if (checkpoint && permit.heartbeatEndpoint === heartbeat) timer=setTimeout(pulse,30000);
+  try {
+    execution = await execute({ checkout: checked.root, request: input.request, tempRoot: directory,
+      environment: { ...environment, ...permit.secrets }, checkpoint });
+  } finally { finished=true; clearTimeout(timer); }
   onStage('receipt');
   const envelope = { schemaVersion: 1, runId: input.runId, runAttempt: 1, executorSha: input.executorSha,
     requestDigest: environment.SBA_REQUEST_SHA256, permitId: permit.permitId, result: execution.result };

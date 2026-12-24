@@ -13,9 +13,11 @@ import { preparationRecoveryRequest } from './preparation-recovery.mjs';
 import { restartUpdateRequest } from './unstarted-update-recovery.mjs';
 import { automationDeploymentRequest } from './automation-deployment.mjs';
 import { serviceObservationRequest } from './service-observation-api.mjs';
+import { inspectService } from './service-recovery.mjs';
+import { requireSba } from './sba-control.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export const deploymentActions = Object.freeze([
-  'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify',
+  'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify', 'inspect',
   'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
   'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit',
 ]);
@@ -41,6 +43,11 @@ export async function adminDeploymentRequest(request,env,session,readBody){
       return reply({taskId,...result,expiresAt,confirmation:await signSession(session,'deployment-confirm',[taskId,result.draft,result.plan.digest,expiresAt]),executionEnabled:connectedEnabled(env)});
     }
     if(url.pathname.endsWith('/cancel-unstarted'))return reply({error:'access-denied'},403);
+    if(url.pathname.endsWith('/inspect')) {
+      exactSba(input,['instanceId','previousTaskId']);
+      requireSba(connectedEnabled(env) && await vault.activeServiceHead(session.actor,input.previousTaskId) === input.instanceId);
+      return reply((await inspectService(env,session.actor,input.instanceId,input.previousTaskId)).report);
+    }
     if (['observe-plan','observe-submit'].some(route => url.pathname.endsWith('/' + route))) return reply(await serviceObservationRequest(env, vault, session, url.pathname.split('/').at(-1), input));
     if (['retire-plan','retire-submit'].some(route => url.pathname.endsWith('/' + route))) return reply(await serviceRetirementRequest(env, vault, session, url.pathname.split('/').at(-1), input));
     if (['restart-plan','restart-submit'].some(route => url.pathname.endsWith('/' + route))) return reply(await restartUpdateRequest(env,vault,session,url.pathname.split('/').at(-1),input));

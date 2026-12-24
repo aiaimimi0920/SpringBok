@@ -15,28 +15,61 @@ function field(parent, title, type = 'text', value = '') {
   if (value !== '') input.value = value;
   input.setAttribute('aria-label', title); label.append(input); wrap.append(label); parent.append(wrap); return input;
 }
-const target = host => `${host.name} · ${host.username}@${host.host}:${host.port}`;
+function target({name, username, host, port, iap}) {
+  const address = iap ? `${iap.project}/${iap.zone}/${iap.instance}` : host;
+  return `${name} · ${iap ? 'IAP · ' : ''}${username}@${address}:${port}`;
+}
 function connectionForm(panel, save, cancel, prior) {
   const grid = el('div', '', 'form-grid'), controls = el('div', '', 'actions');
   const name = prior ? null : field(grid, 'SSH 连接名称');
+  const route = prior ? null : field(grid, 'SSH 通道', [['direct','公网直连'],['iap','Google Cloud IAP']]);
   const host = prior ? null : field(grid, '公网地址');
   const port = prior ? null : field(grid, 'SSH 端口', 'number', '22');
+  const project = prior ? null : field(grid, 'Google Cloud 项目 ID');
+  const zone = prior ? null : field(grid, '可用区 Zone');
+  const instance = prior ? null : field(grid, '虚拟机名称');
+  const account = prior && !prior.iap ? null : field(grid, 'IAP 服务账号 JSON', 'file');
   const user = prior ? null : field(grid, '部署用户', 'text', 'deploy');
   const pin = prior ? null : field(grid, '主机指纹 SHA256');
   const file = field(grid, 'SSH 私钥文件', 'file'), password = field(grid, '私钥口令', 'password');
-  const data = () => prior ? { id: prior.id, revision: prior.revision } : {
-    name: name.value.trim(), host: host.value.trim().toLowerCase(), port: Number(port.value),
-    username: user.value.trim(), fingerprint: pin.value.trim() };
-  const submit = button(prior ? '验证并轮换' : '验证并保存 SSH', () => {
-    const selected = file.files[0], passphrase = password.value;
+  const viaIap = () => prior ? !!prior.iap : route.value === 'iap';
+  function clear() {
     password.value = ''; file.value = '';
-    save(prior ? 'rotate' : 'add', async () => {
-      if (!selected || selected.size > 12000) throw new Error('key');
-      return { ...data(), credential: { privateKey: await selected.text(), passphrase } };
+    if (account) account.value = '';
+  }
+  if (route) {
+    route.onchange = () => {
+      clear();
+      host.closest('.field').hidden = viaIap();
+      port.disabled = viaIap();
+      if (viaIap()) port.value = '22';
+      for (const input of [project, zone, instance, account]) input.closest('.field').hidden = !viaIap();
+    };
+    route.onchange();
+  }
+  function submit(op) {
+    const selected = file.files[0], passphrase = password.value, identity = account?.files[0];
+    clear();
+    save(op, async () => {
+      const data = prior ? { id: prior.id, revision: prior.revision } : {
+        name:name.value.trim(), port:Number(port.value), username:user.value.trim(), fingerprint:pin.value.trim(),
+        ...(viaIap() ? { iap:{project:project.value.trim(),zone:zone.value.trim(),instance:instance.value.trim()} }
+          : { host:host.value.trim().toLowerCase() }) };
+      if (viaIap() && (!prior || identity)) {
+        if (!identity || identity.size > 8192) throw new Error('identity');
+        const { type, token_uri, universe_domain, client_email, private_key_id, private_key } = JSON.parse(await identity.text());
+        if (type !== 'service_account' || !private_key || !client_email) throw new Error('identity');
+        data.serviceAccount = { type, token_uri, universe_domain, client_email, private_key_id, private_key };
+      }
+      if (op === 'add' || (op === 'rotate' && (selected || passphrase || !identity))) {
+        if (!selected || selected.size > 12000) throw new Error('key');
+        data.credential = { privateKey:await selected.text(), passphrase };
+      }
+      return data;
     });
-  });
-  controls.append(button('取消', cancel), submit);
-  if (!prior) controls.append(button('生成专用密钥', () => save('generate', data)));
+  }
+  controls.append(button('取消', cancel), button(prior ? '验证并轮换' : '验证并保存 SSH', () => submit(prior ? 'rotate' : 'add')));
+  if (!prior) controls.append(button('生成专用密钥', () => submit('generate')));
   panel.replaceChildren(el('h3', prior ? target(prior) : '添加 VPS / SSH'), grid, controls);
   (name ?? file).focus();
 }
@@ -136,7 +169,7 @@ export function sshPanel(session, page) {
         const ref = { id:h.id, revision:h.revision }, tools = el('div','','actions');
         content.append(el('h3',`${target(h)} · ${states[h.status]}`),el('p',h.fingerprint));
         if (h.publicKey) content.append(el('code',h.publicKey));
-        tools.append(button('验证连接', () => save('verify', ref)),button('轮换私钥', () => connectionForm(content, save, render, h)));
+        tools.append(button('验证连接', () => save('verify', ref)),button(h.iap ? '轮换凭据' : '轮换私钥', () => connectionForm(content, save, render, h)));
         if (h.status !== 'disabled') tools.append(button('停用 SSH', () => {
           content.replaceChildren(el('p',`停用 ${target(h)}？`),button('取消',render),button('确认停用',() => save('disable', ref)));
         }));

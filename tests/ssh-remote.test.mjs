@@ -31,17 +31,29 @@ profile = data['profile']
 containers = {}
 conflict = None
 pull_fail = False
+cache = {}
+pulls = []
+wrong_pull = False
+platform = 'linux/amd64'
 changes = []
 def fake(argv, **opts):
     assert argv[0] == '/usr/bin/docker' and opts['env']['DOCKER_HOST'].startswith('unix:')
     args = argv[1:]
     out = ''
     if args[0] == 'info': out = 'linux'
+    elif args == ['version','--format','{{.Server.Os}}/{{.Server.Arch}}']: out = 'linux/amd64'
     elif args[:2] == ['compose','version']: out = '2.30.1'
     elif args[0] in ('network','volume'): out = 'foreign' if args[0] == conflict else ''
     elif args[0] == 'ps': out = '\n'.join(containers)
     elif args[0] == 'inspect': out = json.dumps([containers[args[-1]]])
-    elif args[:2] == ['image','pull']: assert not pull_fail
+    elif args[:2] == ['image','inspect']:
+        assert args[2:4] == ['--format','{{.Os}}/{{.Architecture}} {{json .RepoDigests}}']
+        if args[-1] not in cache: raise subprocess.CalledProcessError(1,argv)
+        out = platform+' '+json.dumps(cache[args[-1]])
+    elif args[:2] == ['image','pull']:
+        target = args[-1]; pulls.append(target)
+        if pull_fail: raise subprocess.CalledProcessError(1,argv)
+        cache[target] = [] if wrong_pull else [target.removeprefix('docker.io/library/')]
     elif args[0] == 'compose':
         changes.append(args)
         assert '--no-build' in args and '--wait' in args and 'never' in args
@@ -69,9 +81,17 @@ with tempfile.TemporaryDirectory() as directory:
     for conflict in ('volume','network'): run('apply','unstarted')
     conflict = None
     pull_fail=True; run('apply','unstarted'); pull_fail=False
+    target=profile['repository']+'@'+plan['image']
+    assert pulls == [target]
+    wrong_pull=True; run('apply','unstarted'); wrong_pull=False
+    cache[target]=['ghcr.io/other/repo@'+plan['image']]; run('apply','unstarted')
+    assert pulls == [target,target]
+    cache[target]=[target]; pulls.clear()
+    platform='linux/arm64'; run('apply','unstarted'); platform='linux/amd64'
     assert not root.exists() and not changes
     with patch('os.path.lexists',return_value=True): run('apply','unstarted')
     run('inspect','ready'); run('apply','healthy'); run('apply','unstarted'); run('reconcile','healthy')
+    assert pulls == list(profile['dependencies'].values())
     assert len(changes)==1 and (root/'.env').stat().st_mode & 0o777 == 0o600
     env = (root/'.env').read_text(); assert 'GATEWAY_BIND_HOST=127.0.0.1' in env
     for name in ('redis','postgres'):
@@ -82,7 +102,11 @@ with tempfile.TemporaryDirectory() as directory:
     labels['springbok.instance']='manual'; run('apply','unstarted'); labels['springbok.instance']=first
     containers['manual']=containers.pop('gateway'); run('apply','unstarted'); containers['gateway']=containers.pop('manual')
     assert len(changes)==1
+    pulls.clear(); pull_fail=True; run('apply','unstarted')
+    assert pulls == [profile['repository']+'@'+plan['image']] and len(changes)==1
+    cache[pulls[0]] = pulls.copy(); pulls.clear()
     run('apply','healthy'); run('reconcile','healthy')
+    assert not pulls
     assert len(changes)==2 and (root/'.env').read_text()==env
     (root/'.env').write_text('modified'); run('reconcile','unstarted')
     print((root/(first+'.json')).read_text())

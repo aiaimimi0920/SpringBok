@@ -20,6 +20,27 @@ def docker(*args, cwd=None, timeout=15):
         timeout=timeout, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True).stdout.strip()
 
+def image_matches(target, refs):
+    # Docker's familiar form drops docker.io and, for official images, library/.
+    alias = target.removeprefix('docker.io/')
+    if target.startswith('docker.io/library/'):
+        alias = alias.removeprefix('library/')
+    return target in refs or alias in refs
+
+def ensure_image(target, platform):
+    need(re.fullmatch(r'[a-z0-9._/-]+@sha256:[0-9a-f]{64}', target))
+    def inspect():
+        value = docker('image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}', target)
+        actual, refs = value.split(' ', 1)
+        need(actual == platform)
+        return json.loads(refs)
+    try:
+        refs = inspect()
+    except subprocess.CalledProcessError:
+        docker('image', 'pull', target, timeout=90)
+        refs = inspect()
+    need(isinstance(refs, list) and image_matches(target, refs))
+
 def ready():
     need(sys.platform == 'linux' and os.geteuid() != 0 and os.access(home, os.W_OK))
     owned(home, True)
@@ -58,7 +79,7 @@ def inventory():
         need(tags['com.docker.compose.project'] == project and tags['springbok.instance'] == instance)
         need(service in images and service not in result)
         expected = images[service]
-        need(data['Config']['Image'] in (expected, expected.removeprefix('docker.io/library/')))
+        need(image_matches(expected, [data['Config']['Image']]))
         need(data['State']['Running'] and data['State']['Health']['Status'] == 'healthy')
         if service == app:
             ports = [p for bindings in data['NetworkSettings']['Ports'].values() for p in (bindings or [])]
@@ -149,8 +170,10 @@ def run():
         targets = [profile['repository']+'@'+plan['image']]
         if action == 'install':
             targets.extend(profile['dependencies'].values())
+        platform = docker('version', '--format', '{{.Server.Os}}/{{.Server.Arch}}')
+        need(re.fullmatch(r'linux/[a-z0-9_]+', platform))
         for target in targets:
-            docker('image', 'pull', target, timeout=90)
+            ensure_image(target, platform)
         if action == 'install':
             empty()
         else:

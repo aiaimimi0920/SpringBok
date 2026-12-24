@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { heartbeatFlags, heartbeatNode } from '../cloud/heartbeat-fixture.mjs';
 import { serviceBrowser, ready } from './service-fixture.mjs';
+import { accountFixture, iap } from '../iap-fixture.mjs';
 
 const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes', ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
 const { page, f } = b;
@@ -35,7 +36,26 @@ try {
   await ssh.getByLabel('主机指纹 SHA256').fill('SHA256:'+'B'.repeat(43));
   await press('生成专用密钥'); await ssh.getByText(/^ssh-ed25519 /).waitFor();
   await press('验证连接'); await ssh.getByText(/验证通过/).waitFor();
+  const { account } = await accountFixture();
+  const upload = () => ssh.getByLabel('IAP 服务账号 JSON').setInputFiles({
+    name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(account)),
+  });
+  await press('添加 SSH 连接');
+  const route = ssh.getByLabel('SSH 通道');
+  await route.selectOption('iap'); await upload(); await route.selectOption('direct');
+  assert.ok(await ssh.getByLabel('IAP 服务账号 JSON').isHidden());
+  await route.selectOption('iap'); assert.equal(await ssh.getByLabel('IAP 服务账号 JSON').inputValue(),'');
+  assert.ok(await ssh.getByLabel('公网地址').isHidden()); assert.ok(await ssh.getByLabel('SSH 端口').isDisabled());
+  await ssh.getByLabel('SSH 连接名称').fill('Tunnel'); await ssh.getByLabel('Google Cloud 项目 ID').fill(iap.project);
+  await ssh.getByLabel('可用区 Zone').fill(iap.zone); await ssh.getByLabel('虚拟机名称').fill(iap.instance);
+  await ssh.getByLabel('主机指纹 SHA256').fill('SHA256:'+'B'.repeat(43)); await upload();
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await press('生成专用密钥'); await ssh.getByText(/Tunnel · IAP · .*待验证/).waitFor();
+  await press('轮换凭据'); await upload(); await press('验证并轮换');
+  await ssh.getByText(/Tunnel · IAP · .*验证通过/).waitFor();
+  assert.equal(await ssh.locator('code').count(),2); assert.doesNotMatch(await ssh.innerText(),/gserviceaccount|PRIVATE KEY/);
   await ready(page); await page.locator('#ssh-toggle').click(); await press('新建 VPS 服务');
+  await ssh.getByLabel('SSH 目标').selectOption({label:'Tunnel · IAP · deploy@demo-123/us-central1-a/test-vm:22'});
   await ssh.getByLabel('镜像摘要 SHA256').fill(digests[0]); await press('预览 SSH 部署');
   await ssh.getByText(/将创建独立数据卷/).waitFor();
   assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

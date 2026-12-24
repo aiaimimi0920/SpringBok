@@ -11,7 +11,7 @@ Core/Mongo/Periphery 作为首条产品链”的设计，不再将该方案作�
 管理脚本 → 管理 key → /api/v1/admin         ┘
   → ConnectionVault：连接、资源、秘密与不可变计划
   → DeploymentLocks + ConnectedDeployment：资源占用、任务和一次性许可
-  → 固定 GitHub Actions executor → 应用 SBA → 认证回执
+  → 固定 GitHub Actions executor → 应用 SBA → 可选阶段检查点 + 认证回执
 ```
 
 各入口的权限和有效期见[管理鉴权](private-cloud-management.md)。路由入口为 `cloud/worker.mjs`，部署操作由 `cloud/deployment-api.mjs` 分发，connected 派发入口为
@@ -21,6 +21,16 @@ Core/Mongo/Periphery 作为首条产品链”的设计，不再将该方案作�
 执行器固定来源、可信传输和身份前置见 [runner](sba-runner.md)、
 [GitHub 传输](sba-github.md)、[控制链配置](sba-cloud-control.md)。应用固定 SHA 必须可信且
 经过审阅；环境过滤不是恶意代码沙箱。GitHub run 成功不等于业务成功；unknown 不自动重放。
+
+连接部署的候选可按 `SBA_PREFLIGHT_POLICY` 强制精确提交预检，见[验证说明](../ai-docs/validation.md)。
+`cloud/deployment-checkpoints.mjs` 在原任务的 SQLite DO 中独立保存最多 64 个事件，
+`src/sba/checkpoint-mailbox.mjs` 负责本地确认。回退到旧控制面时旧任务结构仍可读，
+但不再接收新检查点；不能在有依赖写前确认的在途任务时切换。先部署兼容控制面，
+再按授权更新固定执行器，最后由应用选择接入。现场版本摘要是应用报告，不是供应商证明。
+
+后续恢复设计必须区分任务核对、应用续跑与业务锁交接：原执行器已结束、业务状态实查、
+资源版本一致、条件写入及单独确认缺一不可。心跳丢失仅提示异常，不是释放依据。
+产物复用、差异部署和并行须另有可信构建身份、依赖与资源隔离证据，不从阶段成功直接推导。
 
 ## 独立保留的路线
 

@@ -117,6 +117,8 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 5. 保存 taskId，先查 state，再按需 reconcile。平台持久化 reservation、执行 lane、
    一次性派发与许可，重复相同提交不会增加执行。网络响应未知时先查询原 taskId，
    不自动重新计划、改 ID 或重发写入。
+   支持[持久检查点](lifecycle.md)的应用可在最终回执之前返回 `checkpoints`。先核对 `binding`，
+   再按 `events[].event.sequence` 查看阶段；有写入意图但无结束记录时必须核对业务现场。
 6. 读取认证回执；`deployed-unverified` 表示已部署但尚未业务验收。独立 verify 仍固定
    所选应用 SHA、版本与配置；新验证 child 使用当前受信执行器，已有 child 保留原 pin。
 

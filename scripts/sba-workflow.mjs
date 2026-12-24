@@ -103,8 +103,15 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
       canonicalSba(Object.keys(permit.secrets).sort()) !== canonicalSba([...checked.manifest.secrets].sort()) ||
       Object.values(permit.secrets).some(value => typeof value !== 'string' || !value)) reject();
   onStage('execution');
+  const checkpointUrl = new URL('/sba/v2/checkpoint', input.endpoint).href;
+  const checkpoint = permit.checkpointEndpoint === checkpointUrl && input.request.schemaVersion === 3 &&
+    input.request.action !== 'verify' && /^dc-[a-f0-9]{32}$/.test(input.request.taskId) ? async event => {
+      const bearer = await getIdentity();
+      return readJson(checkpointUrl, { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ taskId: input.request.taskId, requestDigest: permit.requestDigest, permitId: permit.permitId, event }) }, fetchImpl, 256);
+    } : undefined;
   const execution = await execute({ checkout: checked.root, request: input.request, tempRoot: directory,
-    environment: { ...environment, ...permit.secrets } });
+    environment: { ...environment, ...permit.secrets }, checkpoint });
   onStage('receipt');
   const envelope = { schemaVersion: 1, runId: input.runId, runAttempt: 1, executorSha: input.executorSha,
     requestDigest: environment.SBA_REQUEST_SHA256, permitId: permit.permitId, result: execution.result };

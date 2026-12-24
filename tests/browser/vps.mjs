@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { heartbeatFlags, heartbeatNode } from '../cloud/heartbeat-fixture.mjs';
 import { serviceBrowser, ready } from './service-fixture.mjs';
 import { accountFixture, iap } from '../iap-fixture.mjs';
+import { releaseFixture } from '../cloud/ssh-release-fixture.mjs';
 
 const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes', ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
 const { page, f } = b;
@@ -93,6 +94,24 @@ try {
   assert.equal(secrets.length,1); assert.equal(secrets[0].path,'/api/admin/ssh/submit');
   assert.deepEqual(secrets[0].body.credentials,{apiKey:next});
   assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,3);
+  const github = releaseFixture(b.state);
+  await press('管理实例'); await ssh.getByLabel('VPS 操作').selectOption('update');
+  await press('检查版本'); await ssh.getByText('当前 V1.2.0 · 近期最高稳定版 V1.10.0').waitFor();
+  const version = ssh.getByLabel('Gateway 稳定版');
+  assert.ok(await version.locator('option[value="V1.2.0"]').evaluate(option => option.disabled));
+  await version.selectOption('V1.10.0'); assert.ok(await ssh.getByLabel('镜像摘要 SHA256').isHidden());
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  github.commit = 'd'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText(/版本预览失败/).waitFor();
+  assert.equal(await ssh.getByText('确认 SSH 部署').count(),0);
+  github.commit = 'b'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText(`Gateway V1.10.0 · ${github.commit}`).waitFor();
+  const pinned = 'sha256:'+'5'.repeat(64);
+  assert.ok((await ssh.innerText()).includes(pinned));
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,3);
+  await press('确认 SSH 部署'); await ssh.getByText(/更新镜像 · (已排队|容器健康)/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(`V1.10.0 · ${pinned}`).waitFor();
+  await manage('rollback'); await ssh.getByText(/镜像回滚不恢复数据/).waitFor();
+  assert.ok((await ssh.innerText()).includes(digests[0])); await press('取消预览');
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,4);
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

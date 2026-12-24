@@ -75,7 +75,9 @@ function connectionForm(panel, save, cancel, prior) {
   (name ?? file).focus();
 }
 
-function deploymentForm(panel, snapshot, review, cancel, instance) {
+const versionLabel = (item, image) => item?.versions?.[image] ? `${item.versions[image]} · ${image}` : image;
+
+function deploymentForm(panel, snapshot, review, cancel, call, instance) {
   const grid = el('div', '', 'form-grid'), controls = el('div', '', 'actions');
   const hosts = snapshot.hosts.filter(h => h.status === 'ready');
   const connection = field(grid, 'SSH 目标', hosts.map(h => [h.id, target(h)]), instance?.connection);
@@ -87,18 +89,50 @@ function deploymentForm(panel, snapshot, review, cancel, instance) {
   const choices = instance ? ['verify','update','restart', ...(rollback.length ? ['rollback'] : [])] : ['install'];
   if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api');
   const action = field(grid, 'VPS 操作', choices.map(a => [a,actions[a]]));
-  const image = field(grid, '镜像摘要 SHA256'), history = field(grid, '历史镜像', rollback.map(d => [d,d]));
-  action.onchange = () => {
-    history.parentElement.hidden = action.value !== 'rollback';
-    image.parentElement.hidden = !['install','update'].includes(action.value);
-  };
-  action.onchange();
-  controls.append(button('取消', cancel), button('预览 SSH 部署', () => review({
-    taskId: crypto.randomUUID(), connection: connection.value, project: project.value.trim(), port: Number(port.value),
-    app: app.value, action: action.value, image: action.value === 'rollback' ? history.value :
-      image.parentElement.hidden ? instance.image : image.value.trim(),
-  })));
-  panel.replaceChildren(grid, controls); (instance ? action : connection).focus();
+  const version = field(grid, 'Gateway 稳定版', []), status = el('p');
+  status.setAttribute('role','status');
+  const image = field(grid, '镜像摘要 SHA256'), history = field(grid, '历史镜像', rollback.map(d => [d,versionLabel(instance,d)]));
+  let releases = [];
+  const check = button('检查版本', async () => {
+    panel.disabled = true; status.textContent = '读取版本中…';
+    try {
+      const result = await call('releases',{ head:instance?.taskId ?? null });
+      const { current } = result; releases = result.releases;
+      version.replaceChildren(new Option('手填镜像摘要',''));
+      for (const { tag } of releases) {
+        const option = new Option(tag === current ? `${tag}（当前）` : tag,tag);
+        option.disabled = tag === current; version.add(option);
+      }
+      status.textContent = (instance ? `当前 ${current ?? '版本未识别'} · ` : '') +
+        (releases.length ? `近期最高稳定版 ${releases[0].tag}` : '暂无稳定版');
+    } catch {
+      releases = []; status.textContent = '版本读取失败，可重试或手填摘要。';
+    } finally {
+      if (grid.isConnected) {
+        panel.disabled = false; sync(); (releases.length ? version : check).focus();
+      }
+    }
+  });
+  const choosing = () => app.value === 'gateway-standalone' && ['install','update'].includes(action.value);
+  const selected = () => choosing() && releases.find(r => r.tag === version.value);
+  function sync() {
+    check.hidden = status.hidden = !choosing();
+    version.closest('.field').hidden = !choosing() || !releases.length;
+    history.closest('.field').hidden = action.value !== 'rollback';
+    image.closest('.field').hidden = !['install','update'].includes(action.value) || !!selected();
+  }
+  action.onchange = app.onchange = version.onchange = sync;
+  sync();
+  controls.append(button('取消', cancel), check, button('预览 SSH 部署', () => {
+    const release = selected();
+    review({
+      taskId: crypto.randomUUID(), connection: connection.value, project: project.value.trim(), port: Number(port.value),
+      app: app.value, action: action.value, ...(release ? { release, image:null } : {
+        image: action.value === 'rollback' ? history.value : ['install','update'].includes(action.value) ? image.value.trim() : instance.image,
+      }),
+    });
+  }));
+  panel.replaceChildren(grid, status, controls); (instance ? action : connection).focus();
 }
 
 export function sshPanel(session, page) {
@@ -106,7 +140,7 @@ export function sshPanel(session, page) {
   if (!session?.sshEnabled) return;
   const settings = page === 'settings', panel = el('section'), content = el('fieldset'), notice = el('p');
   const toggle = button(settings ? 'VPS / SSH 连接' : 'VPS / SSH 部署', () => {
-    if (panel.hidden) load(); else { panel.hidden = true; content.replaceChildren(); notice.textContent = ''; }
+    if (panel.hidden) load(); else { panel.hidden = true; content.replaceChildren(); content.disabled = false; notice.textContent = ''; }
     toggle.setAttribute('aria-expanded', String(!panel.hidden));
   });
   toggle.id = 'ssh-toggle'; toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'ssh-panel');
@@ -122,11 +156,12 @@ export function sshPanel(session, page) {
     const data = await result.json(); if (data.owner !== session.ownerId || !panel.isConnected) throw new Error('owner');
     return data;
   }
-  async function perform(run, taskId) {
+  async function perform(run, taskId, previewError) {
     if (toggle.disabled || !panel.isConnected) return;
     content.disabled = toggle.disabled = true; panel.hidden = false; notice.textContent = '处理中…'; notice.dataset.tone = '';
     try { await run(); notice.textContent = ''; }
     catch {
+      if (previewError) { notice.dataset.tone = 'error'; notice.textContent = previewError; return; }
       content.replaceChildren(button('重新读取', load)); notice.dataset.tone = 'error';
       notice.textContent = taskId ? `提交结果未确认，请核对原任务 ${taskId}` : 'SSH 操作未确认，请核对连接、权限和部署条件。';
     } finally { content.disabled = toggle.disabled = false; }
@@ -140,7 +175,9 @@ export function sshPanel(session, page) {
     return perform(async () => {
       const { plan, expiresAt, confirmation } = await call('preview', draft);
       const host = snapshot.hosts.find(h => h.id === plan.connection && h.revision === plan.revision);
-      if (!host || plan.taskId !== draft.taskId || plan.image !== draft.image || plan.action !== draft.action ||
+      const matches = draft.release ? plan.release?.tag === draft.release.tag && plan.release.commit === draft.release.commit &&
+        /^sha256:[a-f0-9]{64}$/.test(plan.image) : !plan.release && plan.image === draft.image;
+      if (!host || plan.taskId !== draft.taskId || !matches || plan.action !== draft.action ||
           plan.connection !== draft.connection || plan.project !== draft.project || plan.port !== draft.port ||
           plan.profile.id !== draft.app) throw new Error('stale');
       const rotate = plan.action === 'rotate-api', verifyApi = plan.action === 'verify-api';
@@ -148,6 +185,7 @@ export function sshPanel(session, page) {
       content.replaceChildren(el('h3',`${actions[plan.action]} · ${target(host)}`), el('p',host.fingerprint),
         el('p',`${plan.project} · 127.0.0.1:${plan.port} · ${plan.profile.repository}@${plan.image}`));
       if (plan.previous) content.append(el('p','当前镜像 '+plan.previous));
+      if (plan.release) content.append(el('p',`Gateway ${plan.release.tag} · ${plan.release.commit}`));
       let keys;
       if (rotate || (plan.action === 'install' && plan.profile.service === 'gateway')) {
         content.append(rotate ? el('p','将重建 Gateway，服务可能短暂中断。旧 API 密钥将失效。','danger') :
@@ -172,7 +210,7 @@ export function sshPanel(session, page) {
       controls.append(cancel,confirm);
       content.append(el('p',`${plan.taskId} · ${new Date(expiresAt).toLocaleTimeString()} 到期`), controls);
       requestAnimationFrame(() => cancel.focus());
-    });
+    }, null, draft.release ? '版本预览失败，请核对版本、目标、镜像读取权限和 Buildx。' : null);
   }
   function render() {
     const controls = el('div','','actions'); controls.append(button('刷新 SSH', load)); content.replaceChildren(controls);
@@ -191,12 +229,12 @@ export function sshPanel(session, page) {
       return;
     }
     const ready = snapshot.hosts.filter(h => h.status === 'ready');
-    if (ready.length) controls.append(button('新建 VPS 服务', () => deploymentForm(content,snapshot,review,render)));
+    if (ready.length) controls.append(button('新建 VPS 服务', () => deploymentForm(content,snapshot,review,render,call)));
     else content.append(el('p','暂无已验证的 SSH 连接'));
     for (const item of snapshot.instances) {
       const host = snapshot.hosts.find(h => h.id === item.connection);
-      content.append(el('h3',`${item.project} · ${host.name} · 127.0.0.1:${item.port}`),el('p',item.image));
-      if (host.status === 'ready') content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,item)));
+      content.append(el('h3',`${item.project} · ${host.name} · 127.0.0.1:${item.port}`),el('p',versionLabel(item,item.image)));
+      if (host.status === 'ready') content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,call,item)));
     }
     for (const { plan, status, created } of snapshot.tasks) {
       const api = ['rotate-api','verify-api'].includes(plan.action);

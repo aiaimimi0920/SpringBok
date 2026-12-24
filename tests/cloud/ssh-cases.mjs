@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectionsFixture } from './connections-fixture.mjs';
 import { accountFixture, iap } from '../iap-fixture.mjs';
+import { releaseFixture } from './ssh-release-fixture.mjs';
 
 const endpoint = { name:'Demo', host:'vps.example.org', port:22, username:'deploy', fingerprint:'SHA256:'+'B'.repeat(43) };
 const credentials = { management:crypto.randomUUID(), apiKey:crypto.randomUUID() };
 const image = 'sha256:'+'4'.repeat(64), image2 = 'sha256:'+'5'.repeat(64);
 async function setup(t) {
-  const { f } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes',
+  const { f, state } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes',
     VPS_HTTP_APPS:JSON.stringify([{ id:'demo-http',repository:'ghcr.io/example/app',containerPort:8080 }]) });
   t.after(() => f.close());
   const token = f.jwt(), { csrf, ownerId } = (await f.call('/api/admin/state',{token})).json();
@@ -25,8 +26,49 @@ async function setup(t) {
   await call('/preview',draft(),409);
   await call('/verify',{id:host.id,revision:1});
   const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install' && data.plan.profile.service==='gateway'?credentials:null }; };
-  return { f, call, stub, host, draft, preview };
+  return { f, state, call, stub, host, draft, preview };
 }
+
+test('Gateway release previews pin a verified digest and commit; history survives offline checks and rollback', async t => {
+  const { f,state,call,stub,draft,preview } = await setup(t), github = releaseFixture(state);
+  const run = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  await call('/releases',{head:null},403,{headers:{}});
+  await call('/releases',{head:null,repository:'other'},409);
+  assert.equal(github.requests.length,0);
+  const { releases,current } = await call('/releases',{head:null});
+  assert.equal(current,null); assert.deepEqual(releases.map(r => r.tag),['V1.10.0','V1.2.0']);
+  const release = releases[0], choice = { image:null,release };
+  for (const patch of [{image},{release:null},{release:{...release,tag:'latest'}},{app:'demo-http'},
+    {release:{...release,commit:'d'.repeat(40)}},{release:{...release,url:'fake'}},{project:'sb-malformed'}]) {
+    await call('/preview',draft({...choice,...patch}),409);
+  }
+  github.commit = 'c'.repeat(40); await call('/preview',draft(choice),409); github.commit = release.commit;
+  const first = await preview(choice);
+  assert.equal(first.plan.image,image2); assert.deepEqual(first.plan.release,release);
+  for (const patch of [{image},{release:releases[1]},{release:undefined}]) {
+    await call('/submit',{...first,plan:{...first.plan,...patch}},409);
+  }
+  assert.equal((await call()).tasks.length,0);
+  const initial = await preview(); await run(initial);
+  const head = initial.plan.taskId;
+  assert.equal((await call('/releases',{head})).current,'V1.2.0');
+  const token = f.jwt({sub:'other'}), {csrf} = (await f.call('/api/admin/state',{token})).json();
+  await call('/releases',{head},409,{token,headers:{'x-csrf-token':csrf}});
+  for (const action of ['verify','rollback','rotate-api']) await call('/preview',draft({...choice,action}),409);
+  const update = await preview({...choice,action:'update'});
+  github.rows = []; await call('/preview',draft({...choice,action:'update'}),409);
+  const count = github.requests.length;
+  await run(update); await call('/releases',{head},409);
+  await run(await preview({action:'verify',image:image2}));
+  assert.equal((await call()).instances[0].versions[image2],release.tag);
+  await run(await preview({action:'rollback'}));
+  assert.equal((await call()).instances[0].image,image);
+  assert.equal(github.requests.length,count);
+  for (const request of github.requests) {
+    assert.equal(request.method,'GET'); assert.equal(request.headers.get('authorization'),null);
+    assert.equal(request.headers.get('cookie'),null);
+  }
+});
 
 test('Gateway API key actions require owned current image, sealed single key and explicit auth proof', async t => {
   const {call,stub,draft,preview} = await setup(t);

@@ -61,6 +61,45 @@ def ensure_image(target, platform):
         refs = inspect()
     need(isinstance(refs, list) and image_matches(target, refs))
 
+def image_metadata(target):
+    fmt = '[{{json .Id}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json .Config.Labels}}]'
+    return json.loads(docker('image','inspect','--format',fmt,target))
+
+def release_labels(labels):
+    return dict(tag=labels.get('org.opencontainers.image.version'),commit=labels.get('org.opencontainers.image.revision'))
+
+def verify_image(target, platform, release):
+    image_id, system, arch, refs, labels = image_metadata(target)
+    need(system+'/'+arch == platform and target in refs and release_labels(labels) == release)
+    return image_id
+
+def resolve_release(repository, release):
+    tag = release['tag']
+    need(re.fullmatch(r'V[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}', tag) and re.fullmatch('[0-9a-f]{40}', release['commit']))
+    platform = docker('version', '--format', '{{.Server.Os}}/{{.Server.Arch}}')
+    need(re.fullmatch(r'linux/[a-z0-9_]+', platform))
+    ref = repository+':'+tag
+    try:
+        cached = image_metadata(ref)
+    except subprocess.CalledProcessError:
+        cached = None
+    if cached:
+        image_id, _, _, refs, _ = cached
+        matches = [r for r in (refs or []) if r.startswith(repository+'@')]
+        if len(matches) == 1:
+            digest = matches[0].split('@')[1]
+            need(re.fullmatch('sha256:[0-9a-f]{64}',digest))
+            need(verify_image(repository+'@'+digest,platform,release) == image_id)
+            return digest
+    # One registry snapshot: the top-level digest and the target platform's OCI config.
+    raw = docker('buildx','imagetools','inspect','--format','{{.Manifest.Digest}} {{json .Image}}',ref,timeout=15)
+    digest, config = raw.split(' ',1)
+    need(re.fullmatch('sha256:[0-9a-f]{64}',digest))
+    images = json.loads(config)
+    selected = images.get(platform, images)
+    need(selected['os']+'/'+selected['architecture'] == platform and release_labels(selected['config']['Labels']) == release)
+    return digest
+
 def ready():
     need(sys.platform == 'linux' and os.geteuid() != 0 and os.access(home, os.W_OK))
     owned(home, True)
@@ -198,7 +237,8 @@ def run():
         need(action in ('install','update','rollback','restart','verify'))
     identity = [instance, project, plan['port'], profile]
     images = dict(profile['dependencies'])
-    images[app] = profile['repository']+'@'+(plan['previous'] or plan['image'])
+    if plan['previous'] or plan['image']:
+        images[app] = profile['repository']+'@'+(plan['previous'] or plan['image'])
     receipt = root/(task+'.done')
     override = root/(task+'.json')
     if action == 'install' and mode != 'reconcile':
@@ -216,6 +256,17 @@ def run():
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
+    if mode == 'version':
+        need(profile['id'] == 'gateway-standalone' and action == 'verify')
+        image_id, _, _, refs, labels = image_metadata(images[app])
+        need(images[app] in refs and image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
+        info = release_labels(labels or {})
+        if not re.fullmatch(r'V[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}',info['tag'] or '') or not re.fullmatch('[0-9a-f]{40}',info['commit'] or ''):
+            return {'status':'ready'}
+        return dict(status='ready',**info)
+    if mode == 'resolve':
+        need(profile['id'] == 'gateway-standalone' and action in ('install','update') and plan['image'] is None)
+        return dict(status='ready',image=resolve_release(profile['repository'],plan['release']))
     if mode == 'inspect':
         return {'status':'ready'}
     need(mode == 'apply')
@@ -243,6 +294,9 @@ def run():
         need(re.fullmatch(r'linux/[a-z0-9_]+', platform))
         for target in targets:
             ensure_image(target, platform)
+        if 'release' in plan:
+            need(profile['id'] == 'gateway-standalone' and action in ('install','update'))
+            verify_image(targets[0],platform,plan['release'])
         if action == 'install':
             empty()
         else:

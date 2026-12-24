@@ -8,7 +8,7 @@ export const sshEnabled = env => env.ENABLE_SSH_PUSH === 'yes' && connectionsEna
 export async function sshRequest(request, env, session, readBody) {
   if (!sshEnabled(env)) return reply({ error: 'ssh-disabled' }, 503);
   const url = new URL(request.url);
-  const match = /^\/api\/admin\/ssh(?:\/(add|generate|verify|rotate|disable|preview|submit|cancel|reconcile))?$/.exec(url.pathname);
+  const match = /^\/api\/admin\/ssh(?:\/(add|generate|verify|rotate|disable|releases|preview|submit|cancel|reconcile))?$/.exec(url.pathname);
   if (!match || url.search || request.method !== (match[1] ? 'POST' : 'GET')) return reply({ error: 'ssh-route' }, 404);
   if (!session.email || session.management || session.automation || session.apiKey || (match[1] &&
     (request.headers.get('origin') !== session.origin || !sameProof(request.headers.get('x-csrf-token'), await signSession(session, 'csrf', null))))) {

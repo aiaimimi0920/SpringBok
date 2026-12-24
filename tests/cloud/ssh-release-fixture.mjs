@@ -1,0 +1,15 @@
+export function releaseFixture(state) {
+  const previous = state.provider, base = 'https://api.github.com/repos/aiaimimi0920/Gateway/';
+  const release = (tag_name, digit) => ({ tag_name, target_commitish:digit.repeat(40), draft:false,
+    prerelease:false, published_at:'2026-01-01T00:00:00Z' });
+  const github = { rows:[release('V1.2.0','a'),release('V1.10.0','b'),{...release('V2.0.0','c'),prerelease:true}],
+    commit:'b'.repeat(40), requests:[] };
+  state.provider = async (request,context) => {
+    if (!request.url.startsWith(base)) return previous?.(request,context) ?? new Response(null,{status:404});
+    github.requests.push(request);
+    if (request.url === base+'releases?per_page=20') return Response.json(github.rows);
+    if (request.url === base+'commits/tags/V1.10.0') return new Response(github.commit);
+    return new Response(null,{status:404});
+  };
+  return github;
+}

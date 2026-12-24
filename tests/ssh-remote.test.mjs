@@ -6,10 +6,30 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { profiles, checkedFiles } from '../cloud/ssh-profiles.mjs';
 import { gatewayProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
+import { gatewayReleases, verifyRelease } from '../cloud/ssh-releases.mjs';
 
 const gateway = profiles({})[0];
 const source = process.env.GATEWAY_DEPLOY_DIR;
 const read = async url => new Response(readFileSync(join(source, url.split('/deploy/')[1])));
+test('Release discovery bounds public responses and rejects redirects, duplicates, unsafe tags and moved commits', async () => {
+  const row = { tag_name:'V1.0.1',target_commitish:'a'.repeat(40),draft:false,prerelease:false,published_at:'2026-12-01T00:00:00Z' };
+  const read = async (url, options) => {
+    assert.equal(options.redirect,'manual'); assert.deepEqual(Object.keys(options.headers),['accept','user-agent']);
+    if (url.endsWith('/commits/tags/V1.0.1')) {
+      assert.equal(options.headers.accept,'application/vnd.github.sha'); return new Response('b'.repeat(40));
+    }
+    assert.equal(url,'https://api.github.com/repos/aiaimimi0920/Gateway/releases?per_page=20');
+    return Response.json([row,{...row,draft:true},{...row,tag_name:'V01.0.1'},{...row,target_commitish:'main'},
+      {...row,published_at:null},{...row,tag_name:'../latest'},{...row,prerelease:true}]);
+  };
+  const release = {tag:row.tag_name,commit:row.target_commitish};
+  assert.deepEqual(await gatewayReleases(read),[release]);
+  await assert.rejects(verifyRelease(release,read));
+  for (const response of [Response.redirect('https://example.org'),Response.json([row,row]),
+    new Response(' '.repeat(524288)+'[]'),Response.json(Array(21).fill({})),new Response('[]',{status:403})]) {
+    await assert.rejects(gatewayReleases(async () => response));
+  }
+});
 test('Gateway bootstrap uses workerd manual redirects and rejects a redirect before reading the body', async () => {
   const redirects = []; let bodyRead = false;
   await assert.rejects(checkedFiles(gateway, async (url, options) => {
@@ -70,6 +90,10 @@ platform = 'linux/amd64'
 changes = []
 probes = []
 failure = None
+release = dict(tag='V1.10.0',commit='a'*40)
+oci = {'org.opencontainers.image.version':release['tag'],'org.opencontainers.image.revision':release['commit']}
+registry = []
+cached_tag = False
 def fake(argv, **opts):
     assert argv[0] == '/usr/bin/docker' and opts['env']['DOCKER_HOST'].startswith('unix:')
     args = argv[1:]
@@ -93,6 +117,17 @@ def fake(argv, **opts):
     elif args[:4] == ['image','inspect','--format','{{.Id}}']:
         assert args[-1] in cache
         out = 'different-image' if failure == 'image' else 'current-image'
+    elif args[:3] == ['buildx','imagetools','inspect']:
+        assert args[3:] == ['--format','{{.Manifest.Digest}} {{json .Image}}',profile['repository']+':V1.10.0']
+        registry.append(args[-1])
+        config = dict(os='linux',architecture=platform.split('/')[1],config=dict(Labels=oci))
+        out = ('latest' if failure=='digest' else 'sha256:'+'2'*64)+' '+json.dumps(config if failure=='single' else {'linux/amd64':config})
+    elif args[:3] == ['image','inspect','--format'] and args[3].startswith('[{{json .Id}}'):
+        ref = args[-1]
+        if ref.endswith(':V1.10.0'):
+            if not cached_tag: raise subprocess.CalledProcessError(1,argv)
+            ref = profile['repository']+'@sha256:'+'2'*64
+        out = json.dumps(['current-image','linux','amd64',cache[ref],oci])
     elif args[:2] == ['image','inspect']:
         assert args[2:4] == ['--format','{{.Os}}/{{.Architecture}} {{json .RepoDigests}}']
         if args[-1] not in cache: raise subprocess.CalledProcessError(1,argv)
@@ -126,6 +161,8 @@ def run(mode,expected,credentials=None):
         exec(compile(data['program'],'remote','exec'),{})
     result = json.loads(output.getvalue())
     assert result['status'] == expected, (mode,expected,result)
+    if mode == 'resolve' and expected == 'ready': assert result['image'] == 'sha256:'+'2'*64
+    if mode == 'version' and expected == 'ready': assert result == dict(status='ready',**release)
     if expected == 'healthy' and plan['action'].endswith('-api'):
         assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
     assert all(c*32 not in output.getvalue() for c in 'xyz')
@@ -134,6 +171,13 @@ with tempfile.TemporaryDirectory() as directory:
     first = str(uuid.uuid4())
     plan = dict(project='sb-fresh',profile=profile,port=4200,taskId=first,instance=first,action='install',previous=None,image='sha256:'+'1'*64)
     root = Path(directory)/'.springbok-sb-fresh'
+    initial = plan.copy(); plan.update(image=None,release=release)
+    run('resolve','ready'); failure='single'; run('resolve','ready')
+    failure='digest'; run('resolve','unstarted'); failure=None
+    platform='linux/arm64'; run('resolve','unstarted'); platform='linux/amd64'
+    plan['release'] = dict(release,commit='b'*40); run('resolve','unstarted')
+    assert not root.exists() and not pulls and not changes and len(registry)==5
+    plan=initial
     for conflict in ('volume','network'): run('apply','unstarted')
     conflict = None
     pull_fail=True; run('apply','unstarted'); pull_fail=False
@@ -161,12 +205,16 @@ with tempfile.TemporaryDirectory() as directory:
     pulls.clear(); pull_fail=True; run('apply','unstarted')
     assert pulls == [profile['repository']+'@'+plan['image']] and len(changes)==1
     cache[pulls[0]] = pulls.copy(); pulls.clear()
+    plan.update(image=None,release=release); cached_tag=True; run('resolve','ready'); assert len(registry)==5
+    plan.update(image='sha256:'+'2'*64,release=dict(release,commit='b'*40)); run('apply','unstarted')
+    assert not pulls and len(changes)==1 and not (root/(plan['taskId']+'.started')).exists()
+    plan['release']=release
     run('apply','healthy'); run('reconcile','healthy')
     assert not pulls
     assert len(changes)==2 and (root/'.env').read_text()==env
     def advance(action):
         plan.update(action=action,head=plan['taskId'],taskId=str(uuid.uuid4()),previous=plan['image'])
-    advance('verify-api')
+    del plan['release']; advance('verify'); run('version','ready'); plan.update(action='verify-api')
     run('inspect','ready'); assert not probes
     failure='before'; run('apply','unstarted'); failure=None
     run('apply','healthy'); run('reconcile','healthy')

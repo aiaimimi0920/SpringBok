@@ -5,11 +5,16 @@ import { serviceBrowser, ready } from './service-fixture.mjs';
 import { previewManifest } from '../sba-preview-fixture.mjs';
 import { updatedSha } from '../cloud/service-fixture.mjs';
 import { mockPreflight, preflightBindings } from '../cloud/preflight-fixture.mjs';
-const suite=await serviceBrowser({ENABLE_SERVICE_REPAIR:'yes',...preflightBindings}),{page,state,service,submit,machine,receipt,api,errors,requests,input,github}=suite;
+const suite=await serviceBrowser({ENABLE_SERVICE_REPAIR:'yes',ENABLE_SERVICE_RECOVERY:'yes',...preflightBindings}),{page,state,service,submit,machine,receipt,api,errors,requests,input,github}=suite;
 const directory=process.env.UI_EVIDENCE_DIR??'test-results';await mkdir(directory,{recursive:true});
 try{
   const proof=mockPreflight(state);
-  state.manifestOverride={schemaVersion:3,actions:previewManifest().actions};
+  state.manifestOverride={schemaVersion:3,actions:{...previewManifest().actions,recover:{timeoutSeconds:120}}};
+  suite.f.engine=async req=>{
+    const {nonce,binding,input}=await req.json();
+    return Response.json({nonce,binding,output:{writer:input.parent.parentTaskId,quiescent:true,disposition:'partial',rollbackSha:null,lockDigest:'b'.repeat(64),
+      versions:input.inventory.map(({key})=>({key,versionDigest:'e'.repeat(64)}))}});
+  };
   const original=(await service('plan',{...input,github,repository:'owner/repo'})).json();assert.equal((await submit(original)).status,200);
   const initialPermit=await(await machine()).json();
   const event={sequence:1,id:'admin-publish',status:'started',effects:'POSSIBLE',resources:[{key:'target-0',versionDigest:'e'.repeat(64)}]};
@@ -31,6 +36,11 @@ try{
   await timeline.getByText('成功 · 无写入 · 123 ms',{exact:true}).waitFor();
   await timeline.getByText('需核对现场',{exact:true}).waitFor();
   await page.setViewportSize({width:320,height:844});
+  await page.getByRole('button',{name:'恢复核对'}).press('Enter');
+  await page.getByRole('button',{name:'恢复部分写入',exact:true}).press('Enter');
+  await page.getByRole('button',{name:'确认恢复部分写入'}).waitFor();
+  assert.equal(await page.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await page.keyboard.press('Escape');assert.equal(state.dispatches,1);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.setViewportSize({width:1440,height:1000});
   await page.getByRole('button',{name:'收起',exact:true}).click();

@@ -32,7 +32,7 @@ export async function submitConnected(env,session,input){
     if(race){requireSba(race.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
     throw error;
   }
-  requireSba(['preview','rehearse','destroy-preview','repair'].includes(input.draft.action)&&canonicalSba(plan)===canonicalSba(input.plan));
+  requireSba(['preview','rehearse','destroy-preview','repair','recover'].includes(input.draft.action)&&canonicalSba(plan)===canonicalSba(input.plan));
   const accountId=plan.accounts?.runtime.accountId??plan.resources[Object.keys(plan.resources)[0]]?.accountId??(await vault.snapshot(session.actor)).connections.find(r=>r.id===plan.connections.cloudflare.id)?.target;
   requireSba(/^[a-f0-9]{32}$/.test(accountId));
   // 检查最终公开配置，而非只查资源声明；这是配置冲突保护，不是对应用代码的沙箱。
@@ -52,7 +52,8 @@ export async function executeReserved(env,owner,taskId,plan,reservation,recovery
     const continuation=continuesInstance(plan)?{instanceId:plan.operation.instanceId,previousTaskId:plan.operation.previousTaskId,
       ...(plan.operation.action==='update'&&plan.operation.domainMigration?{domainMigration:plan.operation.domainMigration}:{})}:null;
     const observed=deploymentIdentities(plan,id);
-    if(plan.operation?.action==='repair')await accountStub(env,id).claimRepair(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
+    if(plan.operation?.action==='recover')await accountStub(env,id).claimRecovery(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
+    else if(plan.operation?.action==='repair')await accountStub(env,id).claimRepair(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
     else await accountStub(env,id).claim(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,accountIds.length===1&&parallelScope(plan)!==null);
   }
   if(createsResources(plan))plan=await vault.provisionDeployment(owner,taskId,plan,recoveryId);
@@ -114,12 +115,13 @@ export async function connectedMachineRouter(request,env,readBody){
   let phase='body',reason='rejected',sourceFailure={};
   const url=new URL(request.url),isReceipt=url.pathname==='/sba/v2/receipt';
   const isCheckpoint=url.pathname==='/sba/v2/checkpoint';
-  if(request.method==='POST'&&['/sba/v2/permit','/sba/v2/source','/sba/v2/receipt','/sba/v2/checkpoint'].includes(url.pathname))try{input=await readBody(request,isReceipt?65536:2048);}catch(error){bodyError=error;}
+  const isHeartbeat=url.pathname==='/sba/v2/heartbeat';
+  if(request.method==='POST'&&['/sba/v2/permit','/sba/v2/source','/sba/v2/receipt','/sba/v2/checkpoint','/sba/v2/heartbeat'].includes(url.pathname))try{input=await readBody(request,isReceipt?65536:2048);}catch(error){bodyError=error;}
   if(typeof input?.taskId!=='string'||!input.taskId.startsWith('dc-'))return sbaMachineRequest(request,env,async()=>{if(bodyError)throw bodyError;return input;});
   try{
     requireSba(connectedEnabled(env));
-    if(isReceipt||isCheckpoint){
-      exactSba(input,isCheckpoint?['taskId','requestDigest','permitId','event']:['taskId','envelope']);connectedTaskId(input.taskId);
+    if(isReceipt||isCheckpoint||isHeartbeat){
+      exactSba(input,isHeartbeat?['taskId','requestDigest','permitId']:isCheckpoint?['taskId','requestDigest','permitId','event']:['taskId','envelope']);connectedTaskId(input.taskId);
       phase='pending';
       const stub=connectedStub(env,input.taskId),record=await stub.bootstrap(),policy=record.plan.policy;
       phase='request';
@@ -129,6 +131,7 @@ export async function connectedMachineRouter(request,env,readBody){
       const identity=await verifyOidc(auth.slice(7),policy,{onReject:value=>{reason=value;}});
       phase='receipt';
       if(isCheckpoint)return reply(await stub.checkpoint(identity.runId,input));
+      if(isHeartbeat)return reply(await stub.heartbeat(identity.runId,input));
       requireSba(input.envelope?.runId===identity.runId);
       const summary=await stub.settle(record.owner,input.envelope);
       if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(summary.job?.status)){
@@ -171,7 +174,7 @@ export async function connectedMachineRouter(request,env,readBody){
     phase='permit';
     const permit=await stub.permit(input.taskId,input.requestDigest,identity.runId);
     return reply({...permit,secrets,receiptEndpoint:`${policy.runnerOrigin}/sba/v2/receipt`,
-      ...(checkpointEligible(permit.request)?{checkpointEndpoint:`${policy.runnerOrigin}/sba/v2/checkpoint`}:{})});
+      ...(checkpointEligible(permit.request)?{checkpointEndpoint:`${policy.runnerOrigin}/sba/v2/checkpoint`,heartbeatEndpoint:`${policy.runnerOrigin}/sba/v2/heartbeat`}:{})});
   }catch{
     const response=reply({error:'SBA_PERMIT_DENIED'},403);
     for(const [key,value] of Object.entries(sbaDiagnosticHeaders({phase,reason,...sourceFailure})))response.headers.set(key,value);

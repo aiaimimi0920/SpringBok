@@ -15,6 +15,9 @@ import { sbaSummary } from './sba-control.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 import { recoverSbaReceipt } from '../src/sba/artifact.mjs';
 import { appendCheckpoint, readCheckpoints } from './deployment-checkpoints.mjs';
+import { recoveryEnabled, recoveryParent, inspectService } from './service-recovery.mjs';
+import { transferWriter } from './engine-adapter.mjs';
+import { engineState, engineAudit, recordHeartbeat } from './engine-state.mjs';
 export const connectedTaskId = value => { requireSba(typeof value==='string'&&/^dc-[a-f0-9]{32}$/.test(value));return value; };
 export const connectedStub = (env,taskId) => env.CONNECTED_TASKS.get(env.CONNECTED_TASKS.idFromName(`connected/v1/${connectedTaskId(taskId)}`));
 export const accountStub = (env,accountId) => {requireSba(deploymentScope(accountId));return env.DEPLOYMENT_LOCKS.get(env.DEPLOYMENT_LOCKS.idFromName(`deployment-account/v1/${accountId}`));};
@@ -46,6 +49,7 @@ export class ConnectedDeployment extends SbaDeployment {
     const sql=this.ctx.storage.sql;
     const checkpoints=await readCheckpoints(sql,record,raw);
     if(checkpoints)snapshot.checkpoints=checkpoints;
+    if (raw?.permitId && raw.request.schemaVersion === 3 && raw.request.action !== 'verify') snapshot.engine = await engineState(sql,raw);
     const verification=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='connected_verification'").toArray().length?JSON.parse(sql.exec('SELECT record FROM connected_verification WHERE id=1').one().record):null;
     const laneReleased=this.laneReleased();
     return {uninitialized:false,record,job,snapshot,attempts,verification,laneReleased};
@@ -53,6 +57,22 @@ export class ConnectedDeployment extends SbaDeployment {
   async checkpoint(runId,input) {
     const record=await this.bootstrap(),job=await super.inspect(record.owner);
     return this.ctx.blockConcurrencyWhile(()=>appendCheckpoint(this.ctx,record,job,runId,input));
+  }
+  async heartbeat(runId,input) {
+    const record=await this.bootstrap(),job=await super.inspect(record.owner);
+    return recordHeartbeat(this.ctx.storage.sql,job,runId,input);
+  }
+  async fenceRecovery(owner,taskId,context) {
+    const bundle = await this.fullState(owner), parent = await recoveryParent(bundle);
+    requireSba(recoveryEnabled(this.env) && Object.keys(parent).every(k => parent[k] === context[k]));
+    const sql=this.ctx.storage.sql, event={taskId,context}, digest=await sbaDigest(event);
+    return this.ctx.storage.transactionSync(()=>{
+      if (!bundle.job.result) requireSba(!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='connected_late_receipt'").toArray().length);
+      sql.exec('CREATE TABLE IF NOT EXISTS recovery_fence (id INTEGER PRIMARY KEY CHECK(id=1),digest TEXT NOT NULL)');
+      sql.exec('INSERT OR IGNORE INTO recovery_fence VALUES(1,?)',digest);
+      requireSba(sql.exec('SELECT digest FROM recovery_fence').one().digest===digest);
+      return true;
+    });
   }
   laneReleased() {
     const sql=this.ctx.storage.sql;
@@ -81,6 +101,7 @@ export class ConnectedDeployment extends SbaDeployment {
     const record={original:raw,envelope,observedAt:Date.now()},digest=await sbaDigest(record);
     this.ctx.storage.transactionSync(()=>{
       const sql=this.ctx.storage.sql;
+      requireSba(!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='recovery_fence'").toArray().length);
       sql.exec('CREATE TABLE IF NOT EXISTS connected_late_receipt (id INTEGER PRIMARY KEY CHECK(id=1),record TEXT NOT NULL,digest TEXT NOT NULL)');
       const existing=sql.exec('SELECT record FROM connected_late_receipt WHERE id=1').toArray()[0];
       if(existing)requireSba(canonicalSba(JSON.parse(existing.record).envelope)===canonicalSba(envelope));
@@ -140,8 +161,21 @@ export class ConnectedDeployment extends SbaDeployment {
     return summary;
   }
   async permit(taskId,requestDigest,runId){
+    const {owner,plan}=await this.bootstrap();
+    if(plan.operation?.action==='recover') {
+      const c=plan.operation.context;
+      const {report}=await inspectService(this.env,owner,c.instanceId,c.parentTaskId);
+      requireSba(report.modes.includes(c.mode) && canonicalSba({...report.evidence,mode:c.mode})===canonicalSba(c));
+    }
     const result=await super.permit(taskId,requestDigest,runId);
     await this.ctx.storage.setAlarm(Date.now()+30000);
+    if (result.request.action === 'recover') {
+      requireSba(recoveryEnabled(this.env));
+      const sql=this.ctx.storage.sql;
+      await engineAudit(sql,result,'intent',null);
+      const proof=await transferWriter(this.env,result.request,runId);
+      await engineAudit(sql,result,'transferred',proof);
+    }
     return result;
   }
   async alarm(){
@@ -193,7 +227,7 @@ export class ConnectedDeployment extends SbaDeployment {
   }
   async reserveVerification(actor) {
     const parent=await this.bootstrap(actor),job=await this.inspect(actor);
-    requireSba(!parent.plan.verificationOf&&!parent.plan.previewOf&&['deploy','update','repair'].includes(job?.request.action)&&
+    requireSba(!parent.plan.verificationOf&&!parent.plan.previewOf&&['deploy','update','repair','recover'].includes(job?.request.action)&&
       ['unknown','failed','succeeded','deployed-unverified'].includes(job.status)&&job.result!==null);
     return this.ctx.storage.transactionSync(()=>{
       const sql=this.ctx.storage.sql;
@@ -288,6 +322,11 @@ export class DeploymentLocks extends DurableObject {
   }
   claim(owner,taskId,accountId,scope,resourceKeys,digest,observed=[],update=null,parallel=false){
     return this.#claim(owner,taskId,accountId,scope,resourceKeys,digest,observed,update,false,parallel);
+  }
+  async claimRecovery(owner,taskId,accountId,scope,resourceKeys,digest,observed,update,context){
+    requireSba(recoveryEnabled(this.env) && context.parentTaskId===update.previousTaskId && context.instanceId===update.instanceId);
+    await connectedStub(this.env,update.previousTaskId).fenceRecovery(owner,taskId,context);
+    return this.#claim(owner,taskId,accountId,scope,resourceKeys,digest,observed,update,true,true);
   }
   async claimRepair(owner,taskId,accountId,scope,resourceKeys,digest,observed,update,context){
     requireSba(this.env.ENABLE_SERVICE_REPAIR==='yes');

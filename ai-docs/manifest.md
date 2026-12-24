@@ -10,7 +10,7 @@
 | version | 无 v 前缀、无预发布后缀的稳定 x.y.z；每段最多 9 位且无多余前导零 |
 | entrypoint | `.sba` 内简单文件名，`[a-zA-Z0-9_-]+` 后缀 `.ps1` 或 `.mjs` |
 | runtime | 恰好包含 runner、powershell、python、node，值见下表 |
-| actions | v3 必须含 deploy、update、verify、preview、destroy-preview；可选 repair |
+| actions | v3 必须含 deploy、update、verify、preview、destroy-preview；可选 repair 和 [recover](lifecycle.md) |
 | actions.*.timeoutSeconds | 每个动作仅此字段，整数 1–3600 秒 |
 | secrets | 最多 20 个唯一秘密名称；不是秘密值；匹配 `[A-Z][A-Z0-9_]{1,63}`，受保留名称约束 |
 | repairs | 仅声明 repair 动作时必须出现，1–11 个修复描述；否则禁止出现 |

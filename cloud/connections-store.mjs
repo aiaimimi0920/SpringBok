@@ -16,6 +16,7 @@ import { importInput, importedId, inspectImported, sameImport } from './service-
 import { automaticDraft, provisionDeployment } from './deployment-provisioning.mjs';
 import { servicePreviewDraft, continuesInstance, createsResources } from './service-preview.mjs';
 import { serviceRepairDraft } from './service-repair.mjs';
+import { recoveryDraft } from './service-recovery.mjs';
 import { withPreflight } from './deployment-preflight.mjs';
 import { deletionPlan, deleteService, deletionRecord, reconcileDeletion, assertNotDeleting } from './service-deletion.mjs';
 import { adminProfiles, saveAdminProfile, reserveBootstrap, bootstrapCredential } from './admin-profiles.mjs';
@@ -173,6 +174,10 @@ export class ConnectionVault extends DurableObject {
   }
   async deploymentDraft(owner, raw, preloadedApplication = null) {
     if (raw?.instance?.id || raw?.instanceId) assertNotDeleting(this, owner, raw.instance?.id ?? raw.instanceId);
+    if (raw?.action === 'recover') {
+      this.ctx.storage.transactionSync(() => this.resourceGuard(owner));
+      return recoveryDraft(this, owner, raw);
+    }
     if (raw?.action === 'repair') {
       this.ctx.storage.transactionSync(() => this.resourceGuard(owner));
       return serviceRepairDraft(this, owner, raw);

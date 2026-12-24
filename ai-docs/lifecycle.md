@@ -102,6 +102,16 @@ Success 均不足以恢复。平台追加持久 `receiptRecovery` 观察，保�
 - 执行器自行调用同源 `/sba/v2/checkpoint`，不向应用传递 OIDC、许可或上报地址。只接收原执行中任务的匹配许可、请求摘要与原 run；同序号同内容幂等，冲突、乱序和终态追加均拒绝。仅在持久化后写 `.ack`。上报异常或有未闭合阶段时，执行器不能把应用的正向结果当作成功，返回 `unknown / SBA_CHECKPOINT_UNCONFIRMED`。
 - `state`、`reconcile` 和 `service-state` 的 `checkpoints.binding` 绑定任务、实例、动作、提交、计划、资源清单摘要、请求摘要、执行器和 run；`events` 保存 `event` 与服务端 `recordedAt`（毫秒）。无记录时不返回该字段。检查点只是认证来源的应用观察，缺少完成事件不等于没有写入。它不结算任务、释放占用或授权重试，`resume-plan` 仍只处理执行前的准备恢复。
 
+### 阶段恢复
+
+可选 v3 `actions.recover` 与其他动作一样声明 `timeoutSeconds`。需同时启用 `ENABLE_SERVICE_RECOVERY=yes`、绑定私有 `SBA_ENGINE`、升级固定执行器。仅适用于非预览、非域名迁移的连接部署、更新及其恢复。原任务必须已经领证且为 failed 或 unknown，原应用回执或持久检查点至少一项可核对。`reconcile` 先找原认证回执；`inspect` 另行只读查询精确首轮 run 和业务资源，不以健康检查代替版本实查。原 run 未结束、其他写入者、业务仍活跃、资源缺失或冲突时不得接手。
+
+管理站「恢复核对」或[管理 API](management-api.md)仅允许选择返回的 `modes`。`retry` 要求已明确失败、应用允许、无副作用且现场未变；`resume` 要求已完成前缀和确认无写入的失败断点、版本一致；`recover` 要求检查点及已核实的部分或完整写入，只执行补偿或收尾，不重复已提交步骤。`rollback` 仅允许更新的上一个已成功且应用核验兼容的固定版本，同配置、资源、凭据映射和连接；该版本也必须声明恢复动作。新代码修复仍使用更高版本 `repair`。
+
+应用收到 `action:recover` 和 `context`：`mode,instanceId,parentTaskId,parentRunId,requestDigest,resultDigest,journalDigest,inventoryDigest,evidenceDigest,lockDigest,stage,completed,versions`。`versions` 按资源、目标顺序含 `key,versionDigest`。`previous` 指异常任务版本。只有重新核对写入者为本任务、现场版本一致、数据保全、服务就绪并条件释放自己的锁后才可成功，回执须有 `lock-owner-verified,resource-versions-verified,data-preserved,service-ready,lock-released` 和对应的 `retry-completed`、`resume-completed`、`recover-completed` 或 `rollback-completed`。不接受 deployed-unverified。
+
+执行器每 30 秒向同源 `/sba/v2/heartbeat` 用原 OIDC 和许可报告存活；两分钟无消息仅为 `STALE_SUSPECTED`。`engine.state` 是平台任务状态（不证明外部锁空闲），`engine.history` 记录交接意图和确认。交接结果不明时不重发，不交付凭据，不根据时间释放占用。原任务保持原结果；无回执的异常任务在确定接续后封存，不再由迟到回执改变其占用归属。
+
 ## 动作责任
 
 同一 owner 在同一云账号可同时执行最多 4 个独立的单账号 v2 Workers 任务。每项仍须独立审阅、确认并按自己的 `taskId` 查询；这是并行执行，不是批量授权或自动排队。仓库与环境的组合、Worker、域名及资源不能与其他实例冲突。一个任务成功只释放自己的执行名额，资源归属不随之释放；未知结果继续占用原名额。

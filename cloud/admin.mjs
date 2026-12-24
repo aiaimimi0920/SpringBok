@@ -6,6 +6,7 @@ import { adminDeploymentRequest } from './deployment-api.mjs';
 import { exact, NODE, submission } from './protocol.mjs';
 import { adminEnrollmentRequest, enrollmentEnabled } from './enrollment-api.mjs';
 import { adminNodeProbeRequest } from './node-channel-api.mjs';
+import { adminVpsRequest, vpsEnabled } from './vps-api.mjs';
 import { adminHeartbeatRequest, heartbeatEnabled } from './heartbeat-api.mjs';
 import { adminTelemetryRequest, telemetryEnabled } from './telemetry-api.mjs';
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" };
@@ -14,7 +15,7 @@ export async function adminRequest(request, env, readBody) {
   try {
     const session = await accessSession(request, env), url = new URL(request.url);
     if (session.automation && !automationRoute(request.method, url.pathname, session.automation)) throw new Error('automation scope denied');
-    if (request.method === 'GET' && ['/', '/services', '/history', '/deploy', '/deploy.html', '/services.js', '/services.css', '/service-list.js', '/service-model.mjs', '/service-import.js', '/service-secrets.js', '/service-source.js', '/service-retirement.js', '/service-observation.js', '/service-recovery.js', '/service-build.js', '/service-performance.js', '/preparation-recovery.js', '/resources', '/resources.html', '/resources.js', '/resource-tree.js', '/resource-model.mjs', '/resource-tree.css', '/settings', '/settings.html', '/connections.js', '/connections.css', '/app.js', '/sba.js', '/catalog.js', '/enrollment.js', '/telemetry.js', '/disk-contract.mjs', '/network-contract.mjs', '/style.css', '/tokens.css', '/shell.js'].includes(url.pathname)) {
+    if (request.method === 'GET' && ['/', '/services', '/history', '/deploy', '/deploy.html', '/services.js', '/services.css', '/service-list.js', '/service-model.mjs', '/service-import.js', '/service-secrets.js', '/service-source.js', '/service-retirement.js', '/service-observation.js', '/service-recovery.js', '/service-build.js', '/service-performance.js', '/preparation-recovery.js', '/resources', '/resources.html', '/resources.js', '/resource-tree.js', '/resource-model.mjs', '/resource-tree.css', '/settings', '/settings.html', '/connections.js', '/connections.css', '/app.js', '/sba.js', '/catalog.js', '/vps.js', '/enrollment.js', '/telemetry.js', '/disk-contract.mjs', '/network-contract.mjs', '/style.css', '/tokens.css', '/shell.js'].includes(url.pathname)) {
       const asset = new URL(request.url);
       if (['/', '/services'].includes(url.pathname)) asset.pathname = '/deploy';
       if (url.pathname === '/history') asset.pathname = '/';
@@ -36,6 +37,7 @@ export async function adminOperation(request, env, session, readBody) {
     if (url.pathname.startsWith('/api/admin/enrollments')) return adminEnrollmentRequest(request, env, session, readBody);
     if (/^\/api\/admin\/nodes\/[^/]+\/heartbeat$/.test(url.pathname)) return adminHeartbeatRequest(request, env, session);
     if (/^\/api\/admin\/nodes\/[^/]+\/telemetry$/.test(url.pathname)) return adminTelemetryRequest(request, env, session);
+    if (/^\/api\/admin\/nodes\/[^/]+\/vps(?:\/|$)/.test(url.pathname)) return adminVpsRequest(request, env, session, readBody);
     if (url.pathname.startsWith('/api/admin/nodes/')) return adminNodeProbeRequest(request, env, session, readBody);
     if (['/api/admin/servers', '/api/admin/services'].includes(url.pathname)) {
       if (!catalogEnabled) return reply({ error: 'server catalog disabled' }, 503);
@@ -48,7 +50,8 @@ export async function adminOperation(request, env, session, readBody) {
     }
     const stub = env.TARGET.get(env.TARGET.idFromName(NODE));
     if (request.method === 'GET' && url.pathname === '/api/admin/state') {
-      return reply({ ...await stub.admin('state', null, session.actor), email: session.email, csrf: await signSession(session, 'csrf', null), catalogEnabled, enrollmentEnabled: enrollmentEnabled(env), heartbeatEnabled: heartbeatEnabled(env), telemetryEnabled: telemetryEnabled(env), sbaEnabled: sbaEnabled(env), connectionsEnabled: connectionsEnabled(env), ownerId: session.actor });
+      return reply({ ...await stub.admin('state', null, session.actor), email: session.email, csrf: await signSession(session, 'csrf', null), catalogEnabled,
+        vpsEnabled: !!session.email && catalogEnabled && vpsEnabled(env), enrollmentEnabled: enrollmentEnabled(env), heartbeatEnabled: heartbeatEnabled(env), telemetryEnabled: telemetryEnabled(env), sbaEnabled: sbaEnabled(env), connectionsEnabled: connectionsEnabled(env), ownerId: session.actor });
     }
     if (request.method !== 'POST' || !['/api/admin/preview', '/api/admin/submit'].includes(url.pathname)) return reply({ error: 'unknown admin route' }, 404);
     if (request.headers.get('origin') !== session.origin || !sameProof(request.headers.get('x-csrf-token'), await signSession(session, 'csrf', null))) return reply({ error: 'refresh this authenticated session' }, 403);

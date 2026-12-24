@@ -5,6 +5,7 @@ import { nodeRole, credentialDigest, identityResult, requireCredential } from '.
 import { channelInput, channelResult } from './node-channel-contract.mjs';
 import { heartbeatInput, heartbeatState, heartbeatTransition, heartbeatResult, heartbeatSnapshot, requireHeartbeat } from './heartbeat-contract.mjs';
 import { telemetryAuthorization, requireTelemetry } from './telemetry-contract.mjs';
+import { vpsTransaction } from './vps-store.mjs';
 
 // 保留旧内部 probe；新通道只在当前 joined 角色认证的同一事务内领取和回报。
 export class NodeMailbox extends DurableObject {
@@ -182,6 +183,20 @@ export class NodeMailbox extends DurableObject {
       const state = sql && sql.exec('SELECT schema_version FROM node_meta').one().schema_version === 3 ? this.#heartbeats() : { execute: null, observe: null };
       return heartbeatSnapshot(verified, state, Date.now(), record?.status === 'joined');
     }, 'ENABLE_NODE_HEARTBEAT');
+  }
+  adminVps(context, operation, input) {
+    requireCredential(['snapshot', 'preview', 'submit', 'cancel'].includes(operation));
+    return this.#enrollmentRun(context, false, (sql, record, verified) => {
+      requireCredential(this.env.ENABLE_NODE_CREDENTIALS === 'yes' && record?.status === 'joined');
+      return vpsTransaction(sql, { ...verified, enrollmentId: record.enrollmentId }, operation, input);
+    }, 'ENABLE_VPS_DEPLOYMENTS');
+  }
+  credentialVps(context, token, enrollmentId, operation, input) {
+    requireCredential(['poll', 'report'].includes(operation));
+    return this.#credentialRun(context, 'execute', token, (sql, record, verified) => {
+      requireCredential(this.env.ENABLE_VPS_DEPLOYMENTS === 'yes' && record.enrollmentId === enrollmentId);
+      return vpsTransaction(sql, { ...verified, enrollmentId }, operation, input);
+    });
   }
   #probeTransition(sql, ledger, context, operation, input) {
     const result = nodeTransition(ledger, context, operation, input, Date.now());

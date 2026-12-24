@@ -1,0 +1,14 @@
+{
+  "name": "sba-ep-publisher",
+  "main": "publish.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "r2_buckets": [{ "binding": "SBA_BUILDS", "bucket_name": "replace-with-dedicated-private-bucket" }],
+  // Supply SBA_BUILD_GITHUB_READ_TOKEN as a Worker secret. Never copy application secrets here.
+  "vars": {
+    "SBA_EXECUTOR_GITHUB": "{}",
+    "SBA_PREFLIGHT_POLICY": "{\"mode\":\"selected\",\"repositories\":[{\"repository\":\"aiaimimi0920/EasyProxy\",\"repositoryId\":1222277215,\"workflowId\":396627278,\"workflowBlobSha\":\"REVIEWED_BLOB_SHA\"}]}",
+    "EP_APPROVAL": "{\"sourceSha\":\"REVIEWED_COMMIT\",\"expectedSha256\":\"INDEPENDENT_BUNDLE_SHA256\",\"approvedRunId\":0,\"pipelineDigest\":\"CANONICAL_PIPELINE_SHA256\"}"
+  }
+}

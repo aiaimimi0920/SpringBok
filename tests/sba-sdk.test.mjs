@@ -13,6 +13,20 @@ const versions=[{key:'target-0',versionDigest:'a'.repeat(64)}];
 const verify=()=>({checks:[{id:'ready',passed:true}]});
 const invoke=(steps,checkpoint=async()=>{})=>executeApplication({manifest,request,adapter:{deploy:{steps,verify}},checkpoint});
 
+test('only an acknowledged unknown write can carry a declared application classification',async()=>{
+  const call=(run,checkpoint=async()=>{})=>executeApplication({manifest,request,checkpoint,adapter:{deploy:{verify,
+    writeFailureCodes:['SYNC_UNKNOWN'],steps:[{id:'write',probe:()=>versions,run}]}}});
+  const fault=ctx=>ctx.unconfirmed('SYNC_UNKNOWN');
+  const result=await call(fault);
+  assert.equal(result.status,'unknown');assert.equal(result.diagnostics.providerCode,'SYNC_UNKNOWN');
+  assert.equal(result.errorCode,'SDK_WRITE_UNCONFIRMED');assert.equal(result.diagnostics.retryable,false);
+  for(const blocked of [await call(ctx=>ctx.unconfirmed('RAW_SECRET')),await call(()=>{throw Error('SYNC_UNKNOWN');}),
+    await call(fault,async e=>{if(e.status==='unknown')throw Error('lost');})]){
+    assert.equal(blocked.status,'unknown');assert.equal(blocked.diagnostics.providerCode,undefined);
+    assert.ok(!JSON.stringify(blocked).includes('RAW_SECRET'));
+  }
+});
+
 test('no effect failures can be reviewed; interrupted writes and missing ACKs are never replayable',async()=>{
   let writes=0;const failure=()=>{throw Error('sensitive failure text');};
   const write={id:'change',probe:()=>versions,run:()=>{writes++;failure();}};

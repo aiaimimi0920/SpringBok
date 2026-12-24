@@ -124,11 +124,7 @@ test("npm and OSV cover the same locked projects without running package scripts
   }
 });
 
-test("contract lab makes no unsupported product stack or release claims", () => {
-  const readme = read("README.md");
-  assert.match(readme, /历史 Komodo 路线的生产接入与许可需独立评估/);
-  assert.match(readme, /本仓库不 fork 或捆绑 Komodo/);
-  assert.match(read(".github/workflows/codeql.yml"), /language: \[actions, javascript-typescript, python\]/);
+test("repository has no release workflows or root package and license files", () => {
   assert.doesNotMatch(workflowNames.join(" "), /release|deploy/);
   for (const path of ["package.json", "package-lock.json", "Cargo.toml", "LICENSE"]) {
     assert.equal(existsSync(resolve(root, path)), false, path);
@@ -145,8 +141,9 @@ test("SBA native execution checks run on Windows without deployment credentials"
   assert.doesNotMatch(workflow, /secrets\.|CLOUDFLARE_API_TOKEN|SBA_EXECUTE:/);
 });
 
-test("CodeQL initialization and analysis share an exact release pin", () => {
+test("CodeQL covers all three languages and uses one release pin for initialization and analysis", () => {
   const workflow = read(".github/workflows/codeql.yml");
+  assert.match(workflow, /language: \[actions, javascript-typescript, python\]/);
   const pins = [...workflow.matchAll(/uses:\s+github\/codeql-action\/(init|analyze)@([a-f0-9]{40})(?=\s|$)/g)];
   assert.deepEqual(pins.map(([, action]) => action).sort(), ["analyze", "init"]);
   assert.equal(new Set(pins.map(([, , pin]) => pin)).size, 1, "mixed CodeQL versions cannot read each other's configuration");

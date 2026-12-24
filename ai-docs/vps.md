@@ -18,7 +18,7 @@
 
 选择 Google Cloud IAP，填写项目 ID、可用区（如 `us-central1-a`）、虚拟机名称，固定 `nic0:22`。选择专用服务账号的 `service_account` JSON（默认 Google 域、RSA PKCS#8，2048–4096 位，文件最多 8 KiB），不要使用个人 gcloud 登录缓存。若组织禁止服务账号密钥，请勿绕过策略。控制面只加密保存签名所需字段与 SSH 凭据，绑定管理员、连接、目标、用户和指纹；每次连接临时换取访问令牌，不把 Google 身份传给主机。轮换凭据时可单独选择服务账号 JSON、SSH 私钥或同时选择两者。仅更换服务账号保留 SSH 公钥；旧密钥与权限需在 Google 侧另行撤销。
 
-该通道使用 IAP v4 WebSocket 协议，依赖 Workers 出站升级和 Google 端协议兼容。认证、协商或主机指纹失败不回退公网，隧道断开不自动续连或重放命令。开发回环只模拟 IAP，不证明实际租户或线上网络可用。
+该通道使用 IAP v4 WebSocket 协议，依赖 Workers 出站升级和 Google 端协议兼容。若隧道在升级后以 `4021 invalid origin` 关闭，检查发往 Google 隧道的 `Origin: bot:iap-tunneler`，不要修改管理站点 Origin 或扩大 IAM 权限。认证、协商或主机指纹失败不回退公网，隧道断开不自动续连或重放命令。开发回环只模拟 IAP，不证明实际租户或线上网络可用。
 
 ### 镜像缓存与私有仓库
 

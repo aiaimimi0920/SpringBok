@@ -17,7 +17,8 @@ const script = (await build({ stdin: { resolveDir:root, contents:`
     if (iap) key.serviceAccount = account;
     async function simulate(url, options) {
       if (url === account.token_uri) return Response.json({access_token:'fixture',token_type:'Bearer',expires_in:300});
-      if (!url.startsWith('https://tunnel.cloudproxy.app/v4/connect?') || options.headers.Authorization !== 'Bearer fixture') throw Error('route');
+      if (!url.startsWith('https://tunnel.cloudproxy.app/v4/connect?') || options.headers.Authorization !== 'Bearer fixture' ||
+          options.headers.Origin !== 'bot:iap-tunneler') throw Error('route');
       const tcp = connect({hostname:direct.host,port:direct.port}), writer = tcp.writable.getWriter();
       const [client,relay] = Object.values(new WebSocketPair());
       relay.binaryType = 'arraybuffer'; relay.accept();

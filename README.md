@@ -2,7 +2,7 @@
 
 **从 GitHub 的一次提交，部署到指定的 Cloudflare 环境。** SpringBok 把选版本、配置资源、确认变更和核对结果放在同一条流程里。你可以在管理站操作，也可以把这条流程接入自己的发布脚本。
 
-[开发者文档](https://aiaimimi0920.github.io/SpringBok/) · [最小示例](ai-docs/examples/minimal/) · [部署 API](ai-docs/api.md) · [管理 API](ai-docs/management-api.md) · [贡献指南](AGENTS.md)
+[开发者文档](https://aiaimimi0920.github.io/SpringBok/) · [最小示例](ai-docs/examples/minimal/) · [部署 API](ai-docs/api.md) · [管理 API](ai-docs/management-api.md) · [本地开发](#开发-springbok)
 
 ## 先跑一个例子
 
@@ -68,6 +68,8 @@ node pages/check-example.mjs ../your-service
 
 第一次接入管理 API，可从 [Node.js 只读示例](ai-docs/management-api.md#只读示例)开始，先核对 owner 和服务索引，再实现写操作与确认流程。
 
+如需监控外部服务器，参阅[节点安装](docs/node-installation.md)和[指标上报](docs/node-telemetry.md)。部署到 Cloudflare 无需安装节点。
+
 ## 开发 SpringBok
 
 **改协议或文档**：从 [SBA 校验器](src/sba/contract.mjs) 和 [部署声明校验器](cloud/deployment-contract.mjs) 开始。运行以下测试无需安装 npm 依赖：
@@ -76,7 +78,7 @@ node pages/check-example.mjs ../your-service
 node --test pages/docs.test.mjs tests/sba-contract.test.mjs
 ```
 
-[接入参考](ai-docs/README.md)同时供 AI 和[文档站](pages/README.md)使用。修改字段时同步更新共享参考、示例和测试。
+修改协议字段时，同步更新[接入参考](ai-docs/README.md)、示例和测试。[文档站](pages/README.md)直接使用这份参考。
 
 **改管理站或 API**：从[前端](public/cloud-admin/)、[请求路由](cloud/worker.mjs)和[任务执行](cloud/connected-api.mjs)开始。用 Node.js 22.19.0 或更新的 22.x 版本，在仓库根目录安装两个子项目的锁定依赖，运行本地 Worker 测试：
 
@@ -87,7 +89,3 @@ node --test tests/cloud/management-key.test.mjs tests/cloud/connected-execution.
 ```
 
 测试使用本地 workerd 和模拟身份，不需要生产账号。更多检查见[开发计划](docs/development-plan.md)和[安全基线](docs/security-quality-baseline.md)。报告漏洞请按[安全政策](SECURITY.md)操作。
-
-### 外部服务器与历史集成
-
-[节点安装](docs/node-installation.md)、心跳和[指标上报](docs/node-telemetry.md)是独立功能，不是上述部署流程的前置条件。旧演示中的 `gateway`、`forum`、`game`、`account` 是测试标识，不是真实服务配置。历史 Komodo 路线的生产接入与许可需独立评估；本仓库不 fork 或捆绑 Komodo。

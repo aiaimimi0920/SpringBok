@@ -28,7 +28,7 @@
 
 ### Gateway 首次启动
 
-`gateway-standalone` 使用 Gateway 的 `deploy/springbok.ssh.json` 审核快照。控制面从固定公开提交读取生产具名卷 Compose 和完整的 12 个初始化 SQL 文件，按清单顺序对每个相对路径、零字节、LF 规范化内容、零字节的拼接验证 SHA-256。模板或依赖变化需要同步审阅两个仓库，不加载用户提供的 Compose、SQL 或远程命令。预览使用的应用镜像摘要与初始化模板提交是不同的标识。
+`gateway-standalone` 使用 Gateway 的 `deploy/springbok.ssh.json` 审核快照。控制面从固定公开提交读取生产具名卷 Compose 和完整的 12 个初始化 SQL 文件，要求各文件直接返回 HTTP `200`，不跟随重定向；再按清单顺序对每个相对路径、零字节、LF 规范化内容、零字节的拼接验证 SHA-256。模板或依赖变化需要同步审阅两个仓库，不加载用户提供的 Compose、SQL 或远程命令。预览使用的应用镜像摘要与初始化模板提交是不同的标识。
 
 确认时输入独立生成并妥善保管的管理令牌和 API 密钥，各 32–128 位字母、数字、短横线或下划线。仅排队时加密暂存，执行时经 SSH 标准输入传递。主机另生成数据库密码和 API 签名秘密，保留在 `~/.springbok-<项目名>/.env`（0600）。新建独立网络和具名卷，启用固定摘要的 PostgreSQL、Redis 和 Gateway。仅发布至 `127.0.0.1`，关闭远程控制台。后续只更新 Gateway，不自动执行数据库迁移或修改 Nginx。另按 Gateway `deploy/vps-nginx.md` 验收鉴权、流式与续接。不要在该目录用裸 Compose 命令覆盖镜像或标签。
 

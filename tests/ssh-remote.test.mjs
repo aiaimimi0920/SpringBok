@@ -10,6 +10,15 @@ import { remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
 const gateway = profiles({})[0];
 const source = process.env.GATEWAY_DEPLOY_DIR;
 const read = async url => new Response(readFileSync(join(source, url.split('/deploy/')[1])));
+test('Gateway bootstrap uses workerd manual redirects and rejects a redirect before reading the body', async () => {
+  const redirects = []; let bodyRead = false;
+  await assert.rejects(checkedFiles(gateway, async (url, options) => {
+    redirects.push(options.redirect);
+    return { status:302, get body() { bodyRead = true; return null; } };
+  }));
+  assert.ok(redirects.length && redirects.every(mode => mode === 'manual'));
+  assert.equal(bodyRead, false);
+});
 test('SSH profile pins bootstrap source, rejects altered bytes, restricts generic HTTP projects', async () => {
   await assert.rejects(checkedFiles(gateway, async () => new Response('substitute')));
   const app = { id:'api',repository:'ghcr.io/example/app',containerPort:8080 };

@@ -28,8 +28,9 @@ export async function checkedFiles(profile, read = fetch) {
   for (let n = 0; n < gateway.files.length; n += 3) {
     await Promise.all(gateway.files.slice(n, n + 3).map(async path => {
       const url = `https://raw.githubusercontent.com/${gateway.source}/${gateway.commit}/deploy/${path}`;
-      const response = await read(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
-      checkVps(response.ok && response.body);
+      // workerd rejects redirect: 'error' without a compatibility flag. Never follow a 3xx.
+      const response = await read(url, { signal: AbortSignal.timeout(15000), redirect: 'manual' });
+      checkVps(response.status === 200 && response.body);
       const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
       let size = 0, text = '';
       for await (const chunk of response.body) {

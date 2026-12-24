@@ -63,6 +63,36 @@ try {
   await press('确认 SSH 部署'); await ssh.getByText(/已排队|容器健康/).waitFor();
   assert.equal(await ssh.locator('input[type=password]').count(),0);
   assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,1);
+  const { ownerId } = (await f.call('/api/admin/state',{token:b.auth.token})).json();
+  const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS');
+  const vault = ns.get(ns.idFromName(`connections/v1/${ownerId}`));
+  await vault.runPush(); await press('刷新 SSH');
+  const manage = async action => {
+    await press('管理实例'); await ssh.getByLabel('VPS 操作').selectOption(action);
+    assert.ok(await ssh.getByLabel('镜像摘要 SHA256').isHidden());
+    await press('预览 SSH 部署');
+  };
+  await manage('verify-api'); await press('确认核验 API 鉴权');
+  await ssh.getByText(/核验 API 鉴权 · (已排队|API 鉴权通过)/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/核验 API 鉴权 · API 鉴权通过/).waitFor();
+  await manage('rotate-api'); await ssh.getByText(/旧 API 密钥将失效/).waitFor();
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.waitForFunction(() => document.activeElement?.textContent === '取消预览');
+  await page.keyboard.press('Enter'); await ssh.getByText('管理实例').waitFor();
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,2);
+  await manage('rotate-api');
+  const next = crypto.randomUUID();
+  await ssh.getByLabel(/^新 API 密钥/).fill(next); await ssh.getByLabel('重复新 API 密钥').fill(crypto.randomUUID());
+  await press('确认轮换 API 密钥'); await ssh.getByText(/两次输入的新密钥不一致/).waitFor();
+  await ssh.getByLabel('重复新 API 密钥').fill(next); await press('确认轮换 API 密钥');
+  await ssh.getByText(/轮换 API 密钥 · (已排队|API 鉴权通过)/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/轮换 API 密钥 · API 鉴权通过/).waitFor();
+  assert.equal(await ssh.locator('input[type=password]').count(),0);
+  assert.ok(!(await ssh.innerText()).includes(next));
+  const secrets = b.requests.filter(r => JSON.stringify(r.body).includes(next));
+  assert.equal(secrets.length,1); assert.equal(secrets[0].path,'/api/admin/ssh/submit');
+  assert.deepEqual(secrets[0].body.credentials,{apiKey:next});
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,3);
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

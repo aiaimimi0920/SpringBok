@@ -42,16 +42,20 @@ export class ConnectionVault extends Vault {
     if (this.env.TEST_SSH !== 'yes') return super.ssh(owner, op, input);
     return sshAction(this, owner, op, input, this.simulate.bind(this));
   }
-  simulate(host, key, { mode, plan }) {
+  simulate(host, key, { mode, plan, credentials, files }) {
     if (!!host.iap !== !!key.serviceAccount || key.serviceAccount?.private_key_id === 'b'.repeat(40)) throw new Error('identity');
     if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
     if (['probe','inspect'].includes(mode)) return { status:'ready' };
     if (mode === 'apply') {
+      if (plan.action === 'rotate-api' && (!credentials?.apiKey || Object.keys(credentials).length !== 1 || files !== null)) throw new Error('payload');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY)');
       this.ctx.storage.sql.exec('INSERT INTO calls VALUES(?)', plan.taskId);
       if (plan.project === 'sb-lost') throw new Error('lost receipt');
     }
-    return { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
+    const result = { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
+    if (plan.action === 'verify-api') result.apiAuth = 'verified';
+    if (plan.action === 'rotate-api' && !(plan.project === 'sb-incomplete' && mode === 'apply')) result.apiAuth = 'rotated';
+    return result;
   }
   async alarm() {
     if (this.env.TEST_SSH !== 'yes') return super.alarm();

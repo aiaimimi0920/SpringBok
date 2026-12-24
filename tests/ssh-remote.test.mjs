@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { profiles, checkedFiles } from '../cloud/ssh-profiles.mjs';
-import { remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
+import { gatewayProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
 
 const gateway = profiles({})[0];
 const source = process.env.GATEWAY_DEPLOY_DIR;
@@ -28,6 +28,29 @@ test('SSH profile pins bootstrap source, rejects altered bytes, restricts generi
   assert.deepEqual(web.ports,['127.0.0.1:${SERVICE_PORT}:8080']);
 });
 
+test('Gateway auth probe requires anonymous denial, current access and retired denial without printing data', () => {
+  const current = crypto.randomUUID(), retired = crypto.randomUUID();
+  const fixture = `
+    const statuses = JSON.parse(process.env.STATUSES);
+    const keys = [undefined, 'Bearer '+process.env.GATEWAY_API_KEY, 'Bearer '+process.env.RETIRED];
+    require('node:crypto').randomUUID = () => process.env.RETIRED;
+    global.fetch = async (url, options) => {
+      if (url !== 'http://127.0.0.1:4200/v1/models' || options.redirect !== 'error' ||
+          options.headers.authorization !== keys.shift()) throw new Error();
+      return new Response('private-response', {status:statuses.shift()});
+    };
+    process.on('exit', () => { if (statuses.length) process.exitCode = 1; });
+  `;
+  function probe(statuses, success, key=current, old=retired) {
+    const result = spawnSync(process.execPath,['-e',fixture+gatewayProbe], { encoding:'utf8',timeout:5000,
+      input:JSON.stringify([key,old]), env:{GATEWAY_API_KEY:current, RETIRED:retired, STATUSES:JSON.stringify(statuses)} });
+    assert.equal(result.status,success ? 0 : 1); assert.equal(result.stderr,'');
+    assert.equal(result.stdout,success ? 'verified' : '');
+  }
+  probe([401,200,401],true,current,null); probe([401,200,200],false,current,null); probe([401,200,401],true);
+  probe([],false,retired); probe([200],false); probe([401,302],false); probe([401,200,200],false);
+});
+
 // Run the actual SSH command body in a private home. Intercept Docker argv, never use a host socket.
 const harness = String.raw`
 import contextlib,io,json,os,shlex,sys,subprocess,tempfile,uuid
@@ -45,6 +68,8 @@ pulls = []
 wrong_pull = False
 platform = 'linux/amd64'
 changes = []
+probes = []
+failure = None
 def fake(argv, **opts):
     assert argv[0] == '/usr/bin/docker' and opts['env']['DOCKER_HOST'].startswith('unix:')
     args = argv[1:]
@@ -54,7 +79,20 @@ def fake(argv, **opts):
     elif args[:2] == ['compose','version']: out = '2.30.1'
     elif args[0] in ('network','volume'): out = 'foreign' if args[0] == conflict else ''
     elif args[0] == 'ps': out = '\n'.join(containers)
+    elif args[0] == 'inspect' and '--format' in args:
+        assert args[-2:] == ['{{.Image}}','gateway'] or args[-1].startswith('gateway-')
+        out = 'current-image'
     elif args[0] == 'inspect': out = json.dumps([containers[args[-1]]])
+    elif args[0] == 'exec':
+        assert args[1:5] == ['-i',next(k for k in containers if k.startswith('gateway')),'node','-e']
+        assert args[5] == data['probe'] and opts['stdin'] is None
+        current, retired = json.loads(opts['input'])
+        assert current not in str(argv) and (not retired or retired not in str(argv))
+        probes.append((current,retired))
+        out = 'failed' if failure == ('after' if retired else 'before') else 'verified'
+    elif args[:4] == ['image','inspect','--format','{{.Id}}']:
+        assert args[-1] in cache
+        out = 'different-image' if failure == 'image' else 'current-image'
     elif args[:2] == ['image','inspect']:
         assert args[2:4] == ['--format','{{.Os}}/{{.Architecture}} {{json .RepoDigests}}']
         if args[-1] not in cache: raise subprocess.CalledProcessError(1,argv)
@@ -71,17 +109,26 @@ def fake(argv, **opts):
         if containers: assert '--no-deps' in args and args[-1] == 'gateway'
         for name,svc in overrides.items():
             if '--no-deps' in args and name != 'gateway': continue
+            cid = name
+            if '--force-recreate' in args:
+                assert name == 'gateway' and '--no-deps' in args
+                containers.pop(next(k for k in containers if k.startswith('gateway')))
+                cid = 'gateway-'+str(len(changes))
             labels = {'com.docker.compose.service':name,'com.docker.compose.project':plan['project'],**svc['labels']}
-            containers[name] = dict(Config=dict(Image=svc['image'],Labels=labels),State=dict(Running=True,Health=dict(Status='healthy')),
+            containers[cid] = dict(Config=dict(Image=svc['image'],Labels=labels),State=dict(Running=True,Health=dict(Status='healthy')),
                 NetworkSettings=dict(Ports={'4200/tcp':[dict(HostIp='127.0.0.1',HostPort='4200')]}))
     else: raise AssertionError('unexpected argv')
     return subprocess.CompletedProcess(argv,0,stdout=out)
-def run(mode,expected):
-    payload = dict(mode=mode,plan=plan,files=data['files'],credentials={'management':'x'*32,'apiKey':'y'*32})
+def run(mode,expected,credentials=None):
+    if plan['action'] == 'install': credentials = {'management':'x'*32,'apiKey':'y'*32}
+    payload = dict(mode=mode,plan=plan,files=data['files'],credentials=credentials)
     with patch('sys.stdin',io.StringIO(json.dumps(payload))), patch('subprocess.run',fake), patch('os.geteuid',return_value=1000), contextlib.redirect_stdout(io.StringIO()) as output:
         exec(compile(data['program'],'remote','exec'),{})
     result = json.loads(output.getvalue())
     assert result['status'] == expected, (mode,expected,result)
+    if expected == 'healthy' and plan['action'].endswith('-api'):
+        assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
+    assert all(c*32 not in output.getvalue() for c in 'xyz')
 with tempfile.TemporaryDirectory() as directory:
     os.environ['HOME'] = directory
     first = str(uuid.uuid4())
@@ -117,7 +164,34 @@ with tempfile.TemporaryDirectory() as directory:
     run('apply','healthy'); run('reconcile','healthy')
     assert not pulls
     assert len(changes)==2 and (root/'.env').read_text()==env
+    def advance(action):
+        plan.update(action=action,head=plan['taskId'],taskId=str(uuid.uuid4()),previous=plan['image'])
+    advance('verify-api')
+    run('inspect','ready'); assert not probes
+    failure='before'; run('apply','unstarted'); failure=None
+    run('apply','healthy'); run('reconcile','healthy')
+    assert probes == [('y'*32,None)]*3 and len(changes)==2
+    advance('rotate-api')
+    for value in ['x'*32,'y'*32,'z'*32+'\nEXTRA=1','short']:
+        run('apply','unstarted',{'apiKey':value})
+    new = {'apiKey':'z'*32}
+    failure='image'; run('apply','unstarted',new); failure=None
+    failure='before'; run('apply','unstarted',new); failure=None
+    assert len(changes)==2 and (root/'.env').read_text()==env and not (root/(plan['taskId']+'.started')).exists()
+    run('apply','healthy',new)
+    assert probes[-2:] == [('y'*32,None),('z'*32,'y'*32)]
+    assert len(changes)==3 and not pulls and (root/'.env').read_text()==env.replace('y'*32,'z'*32)
+    assert (root/'.env').stat().st_mode & 0o777 == 0o600
+    for path in root.glob('*'):
+        if path.is_file() and path.name != '.env': assert all(c*32 not in path.read_text() for c in 'xyz')
+    run('reconcile','healthy'); assert len(changes)==3
+    failure='before'; run('reconcile','unstarted'); failure=None
+    rotated = (root/'.env').read_text()
     (root/'.env').write_text('modified'); run('reconcile','unstarted')
+    (root/'.env').write_text(rotated); run('reconcile','healthy')
+    advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
+    assert not (root/(plan['taskId']+'.done')).exists()
+    run('reconcile','unstarted'); assert len(changes)==4
     print((root/(first+'.json')).read_text())
 `;
 
@@ -128,7 +202,7 @@ test('SSH remote ownership, conflict, interrupted preparation, install and guard
   const files = source ? await checkedFiles(gateway, read) : Object.fromEntries(gateway.files.map(n => [n, 'fixture']));
   const args = container ? ['run','--rm','--network=none','-i',container,'python','-I','-c',harness] : ['-I','-c',harness];
   const result = spawnSync(container ? 'docker' : 'python3',args,{ encoding:'utf8', timeout:30000,
-    input:JSON.stringify({command:remoteCommand, program:remoteProgram, profile:gateway, files}) });
+    input:JSON.stringify({command:remoteCommand, program:remoteProgram, probe:gatewayProbe, profile:gateway, files}) });
   assert.equal(result.status,0,result.stderr);
   if (!source) return;
   assert.deepEqual(JSON.parse(readFileSync(join(source,'springbok.ssh.json'))),gateway);

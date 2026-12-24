@@ -196,7 +196,7 @@ export class ConnectionVault extends DurableObject {
     const {manifest,declaration}=candidate;
     this.activeConnection(github.id,github.revision);
     if(input.action==='application')return candidate;
-    const application=await withPreflight(this,owner,input.github,candidate);
+    const application=await withPreflight(this,owner,input.github,candidate,input.environment);
     const base=connectedSbaPolicy(this.env,manifest.runtime);
     const {row:cloudflare}=this.activeConnection(input.cloudflare.id,input.cloudflare.revision);requireSba(cloudflare.provider==='cloudflare');
     let resources={},automatic=null;

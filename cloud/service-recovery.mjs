@@ -65,7 +65,7 @@ export async function recoveryDraft(vault,owner,input) {
   const candidate = await vault.deploymentDraft(owner,{ action:'application', github:connections.github,
     repository:base.application.repository, sourceSha:base.application.sourceSha });
   requireSba(same(candidate.manifest,base.application.manifest) && same(candidate.declaration,base.application.declaration));
-  const application = await withPreflight(vault,owner,connections.github,candidate);
+  const application = await withPreflight(vault,owner,connections.github,candidate,base.policy.environment);
   const current = connectedSbaPolicy(vault.env,application.manifest.runtime);
   const policy = { ...base.policy, github:{ ...current.github, applicationRepository:application.repository }, runnerOrigin:current.runnerOrigin };
   const operation = { action:'recover', instanceId, previousTaskId, previousResultDigest:report.evidence.resultDigest,

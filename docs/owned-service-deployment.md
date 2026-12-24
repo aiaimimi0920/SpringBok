@@ -78,8 +78,10 @@ EasyProxy 的 .sba 必须实现 deploy/update/verify/preview/destroy-preview；�
 
 #### 私有构建与实查试点（按环境单独启用）
 
-1. 核对已批准的 Linux 执行器 SHA、受保护标签、工作流及 SDK。EasyProxy 仅在准确提交的受保护标签执行无秘密预检。核对其 `sba-preflight.yml` Git blob、仓库和工作流数字 ID，使用 `selected` 仅选择 EasyProxy；仓库大小写与计划一致。不要先在生产打开预检策略，以免阻止当前版本的维护。
+1. 核对已批准的 Linux 执行器 SHA、受保护标签、工作流及 SDK。EasyProxy 仅在准确提交的受保护标签执行无秘密预检。核对其 `sba-preflight.yml` Git blob、仓库和工作流数字 ID，使用 `selected` 仅选择 EasyProxy 且在仓库条目填写试点的 `environment`；仓库大小写与计划一致。先更新控制面再下发限定策略，旧版本不接受新字段。不要在共用控制面直接强制整个仓库预检，否则同仓旧版也会受阻。转正式环境前单独审阅业务绑定和策略，不靠改环境名迁移。
 2. 基于 `pilots/easyproxy/publisher.example.jsonc` 配置独立运维 Worker。`SBA_EXECUTOR_GITHUB` 只复制控制面已核准的 `github` 配置 JSON，`SBA_PREFLIGHT_POLICY` 和控制面使用同一规则；只授予专用 `SBA_BUILD_GITHUB_READ_TOKEN` 读取该仓库 Contents、Actions 的权限。单独创建或选定私有制品桶作为 `SBA_BUILDS`，禁止复用业务桶。保留无公网路由、无预览地址，仅可信运维调用方可绑定。
 3. 独立使用已审阅工具和批准源码重建，核实 Linux 锁、工具、编译参数与 manifest 的摘要一致。`EP_APPROVAL` 是固定 JSON：`sourceSha`、`approvedRunId`（成功首轮 run 整数）、`expectedSha256`（独立构建原始文件 SHA-256）和 `pipelineDigest`（`cloud/sba-control.mjs` 的 `sbaDigest(manifest.pipeline)`）。运维绑定 `POST https://publisher.invalid/edge`，`Content-Type: application/octet-stream`，正文仅原始文件，最大 3 MiB。成功返回 `buildKey`；不接受 URL 或候选提供的审批字段。失败时先核原 run、索引和对象，不重发部署。每次更换提交或 run 都要重新批准。
 4. `engine.example.jsonc` 的 `EP_TARGET` 固定实例、环境、`sbaDigest(plan.configuration)`、账号、Worker、业务桶和 **由批准清单独立计算** 的 EasyProxy inventory 摘要，不从待核验标签反推。`EP_WORKER_READ_TOKEN` 仅限 Worker 读取。控制面绑定 `SBA_ENGINE` 指向此私有服务、`SBA_BUILDS` 指向专用桶。该单目标服务拒绝范围外调用；有其他 pipeline 应用或原有恢复服务时先做独立分流，不能直接替换。不要开启通用 writer 移交。
 5. 先在获准的独立实例跑全量，再对同实例用递增版本、不同提交、相同模块跑更新。核对认证回执、`skip`、写前后检查点、备份和保全，记录提交至结算、排队、制品、执行与核验时间。仅在隔离资源演练中断；核对原 run 已结束、审计进程退出、R2 writer/ETag、七项资源、数据清单与 MiSub 实况后，才可能另行批准精确恢复。未取得业务证据不得放锁。分别记录故障发现至恢复验证与恢复任务执行时间；静态命中不意味着免发布、免刷新或已测得提速。
+
+**未领许可的恢复**：只取消身份和请求摘要已核准的隔离排队运行；无法核准就放行原任务并观察，不补发。核实原运行已取消、无许可、无结果、无业务写检查点，才走 `restart-plan`、`restart-submit`。核对任务 ID 与请求摘要不变、新旧 run 分离且旧尝试留档，再独立验证。用同一时间源记录原运行结束至新运行创建、结束及独验结束；重派后的 `timing.totalMs` 不是整个恢复窗口。该场景不涉及业务锁移交，也不计为 `recover`。

@@ -1,7 +1,7 @@
 import { buildKey, readBuild } from '../sdk/builds.mjs';
 import { businessCall, isDigest } from './engine-adapter.mjs';
 import { canonicalSba, exactSba, requireSba, requirePlan, sbaDigest } from './sba-control.mjs';
-import { preflightRule } from './deployment-preflight.mjs';
+import { deploymentRule } from './deployment-preflight.mjs';
 
 export function buildIdentity(application) {
   const {repository,sourceSha,manifest:{pipeline},preflight}=application;
@@ -12,7 +12,7 @@ export function buildIdentity(application) {
 
 export async function modulePlan(env,plan) {
   const {application,operation,policy}=plan, identity=buildIdentity(application);
-  const rule=preflightRule(env.SBA_PREFLIGHT_POLICY,application.repository);
+  const rule=deploymentRule(env.SBA_PREFLIGHT_POLICY,application,policy.environment);
   requirePlan(rule && ['repositoryId','workflowId','workflowBlobSha'].every(k=>rule[k]===identity[k]) &&
     Date.now()-application.preflight.createdAt<=86400000,'preflight-required');
   let artifacts;

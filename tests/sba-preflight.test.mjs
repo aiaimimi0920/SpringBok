@@ -36,6 +36,10 @@ test('selected pilot cannot relax required policy or move pipeline deployments o
   app.manifest.pipeline={};
   assert.throws(()=>deploymentRule(raw,app,'prod'),/preflight-required/);
   assert.equal(deploymentRule(raw,app,'pilot').environment,'pilot');
+  const full={...rule,moduleMode:'full'};
+  for(const entry of [full,{...full,environments:['pilot']},{...full,environment:'pilot',moduleMode:'auto'},
+    {...full,environment:'pilot',moduleMode:null},{...full,environment:'pilot',environments:['pilot']}])
+    assert.throws(()=>preflightRule(JSON.stringify({mode:'selected',repositories:[entry]}),app.repository),/preflight-policy-invalid/);
 });
 test('only a fresh exact dispatch is evidence; never expose provider text',()=>{
   assert.deepEqual(verify({}),{repositoryId:2,workflowId:314,workflowBlobSha:rule.workflowBlobSha,sourceSha,runId:123,createdAt:now-3600000});

@@ -10,6 +10,7 @@ import { NODE, ledger, transition } from './protocol.mjs';
 import { nodeEnrollmentRequest } from './enrollment-api.mjs';
 import { nodeCredentialRequest } from './credential-api.mjs';
 import { nodeChannelRequest } from './node-channel-api.mjs';
+import { nodeVpsRequest } from './vps-api.mjs';
 import { nodeHeartbeatRequest } from './heartbeat-api.mjs';
 import { nodeTelemetryRequest } from './telemetry-api.mjs';
 import { TELEMETRY_MAX_BYTES } from './telemetry-contract.mjs';
@@ -47,6 +48,7 @@ export default {
     if (new URL(request.url).pathname.startsWith('/node/v2/join/')) return nodeEnrollmentRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/identity/')) return nodeCredentialRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/channel/')) return nodeChannelRequest(request, env, body);
+    if (new URL(request.url).pathname.startsWith('/node/v2/vps/')) return nodeVpsRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/heartbeat/')) return nodeHeartbeatRequest(request, env, body);
     if (new URL(request.url).pathname.startsWith('/node/v2/telemetry/')) return nodeTelemetryRequest(request, env, request => body(request, TELEMETRY_MAX_BYTES));
     const admin = env.ENABLE_ADMIN === 'yes';

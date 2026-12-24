@@ -2,6 +2,8 @@
 
 此处 schemaVersion 是 2，与 manifest 的 3 不同。声明是纯数据，不执行其中的表达式、命令或 URL。target 支持 cloudflare-workers，以及显式混合目标 cloudflare-suite；后者是新增代码能力，不代表控制面或业务已上线。参见 [Pages 与 Actions 套件](cloud-suite.md)。
 
+已有 Linux 主机的容器部署使用独立的 [VPS 与 Compose](vps.md) 合同，不在本文件填写 VPS 目标或服务器凭据。
+
 ## 顶层字段
 
 | 字段 | 定义 |

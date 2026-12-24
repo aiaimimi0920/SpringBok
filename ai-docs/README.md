@@ -8,7 +8,7 @@ SpringBok 在 Cloudflare Workers 上生成部署计划，把确认后的任务�
 
 应用负责构建、部署、备份、迁移、业务验证与真实失败判断。SpringBok 不会替应用推断数据库结构，不提供任意应用自动适配，也不会把 HTTP 200 或 CI 绿色自动当成业务成功。
 
-外部服务器部署与集中监控属于项目产品路线；不要把 Cloudflare SBA 接入示例解释成任意供应商、任意操作系统都已支持。
+部署到已有 Linux 主机时，先读 [VPS 与 Compose](vps.md)。这是独立的节点出站通道，不是 Cloudflare SBA 目标；不接受任意命令或 SSH 私钥。
 
 ## 阅读顺序
 

@@ -10,6 +10,7 @@ test('private assets always enter the Worker and management defaults reject acce
   assert.equal(config.vars.ENABLE_NODE_ENROLLMENT, 'no');
   assert.equal(config.vars.ENABLE_NODE_CREDENTIALS, 'no');
   assert.equal(config.vars.ENABLE_NODE_CHANNEL, 'no');
+  assert.equal(config.vars.ENABLE_VPS_DEPLOYMENTS, 'no');
   assert.equal(config.vars.ENABLE_NODE_TELEMETRY, 'no');
   assert.deepEqual(config.durable_objects.bindings, [{ name: 'TARGET', class_name: 'TargetMailbox' }, { name: 'REGISTRY', class_name: 'OwnerCatalog' }, { name: 'NODES', class_name: 'NodeMailbox' }, { name: 'TELEMETRY', class_name: 'NodeTelemetry' }, { name: 'SBA_TASKS', class_name: 'SbaDeployment' }, { name: 'CONNECTIONS', class_name: 'ConnectionVault' }, { name: 'CONNECTED_TASKS', class_name: 'ConnectedDeployment' }, { name: 'DEPLOYMENT_LOCKS', class_name: 'DeploymentLocks' }]);
   assert.deepEqual(config.migrations, [{ tag: 'v1', new_sqlite_classes: ['TargetMailbox'] }, { tag: 'v2-catalog', new_sqlite_classes: ['OwnerCatalog'] }, { tag: 'v3-node-mailbox', new_sqlite_classes: ['NodeMailbox'] }, { tag: 'v4-node-telemetry', new_sqlite_classes: ['NodeTelemetry'] }, { tag: 'v5-sba-deployment', new_sqlite_classes: ['SbaDeployment'] }, { tag: 'v6-connections', new_sqlite_classes: ['ConnectionVault'] }, { tag: 'v7-connected-deployments', new_sqlite_classes: ['ConnectedDeployment', 'DeploymentLocks'] }]);

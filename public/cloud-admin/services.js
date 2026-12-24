@@ -672,10 +672,11 @@ $('service-tabs').addEventListener('keydown', event => {
   target?.focus(); target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
 async function initialize() {
-  invalidate(); scanning = false; scannedAt = 0;
+  invalidate(); $('service-vps').hidden = true; scanning = false; scannedAt = 0;
   const version = generation; loading(1); notice('');
   try {
     const auth = await request('/api/admin/state'); if (!current(version)) return; session = auth;
+    $('service-vps').hidden = !auth.vpsEnabled;
     const [result, resources] = await Promise.all([request('/api/admin/connections'), request('/api/admin/resources')]);
     if (!current(version)) return;
     connections = result.connections; registeredResources = resources.resources; adminProfiles = resources.adminProfiles??[]; applicationSecretProfiles = resources.applicationSecretProfiles??[];

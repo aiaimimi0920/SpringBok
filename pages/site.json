@@ -10,6 +10,7 @@
     { "id": "deployment", "title": "部署声明", "source": "ai-docs/deployment.md", "group": "SBA 参考" },
     { "id": "cloud-suite", "title": "Pages 与 Actions", "source": "ai-docs/cloud-suite.md", "group": "SBA 参考" },
     { "id": "lifecycle", "title": "请求与生命周期", "source": "ai-docs/lifecycle.md", "group": "SBA 参考" },
+    { "id": "vps", "title": "VPS 与 Compose", "source": "ai-docs/vps.md", "group": "实践" },
     { "id": "validation", "title": "验证与排错", "source": "ai-docs/validation.md", "group": "实践" },
     { "id": "example", "title": "完整教学骨架", "source": "pages/content/example.md", "group": "实践" },
     { "id": "ai", "title": "交给 AI 接入", "source": "pages/content/ai.md", "group": "实践" }

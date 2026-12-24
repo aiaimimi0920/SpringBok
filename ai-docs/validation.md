@@ -17,6 +17,19 @@ node pages/check-example.mjs /absolute/path/to/your-service
 
 教学文件包含合法 v3 manifest、v2 deployment、一个公开请求样例及 PowerShell 入口。入口只返回 failed / EXAMPLE_NOT_IMPLEMENTED，不执行云写，不为尚未实现的动作生成成功。需要在自己的仓库替换实现，不能直接拿它部署生产。
 
+## 连接部署的精确提交预检
+
+控制面可设置 `SBA_PREFLIGHT_POLICY`（JSON 字符串）。建议正式环境采用 `required`，未登记仓库也拒绝。分批迁移用 `selected`，仅登记的仓库强制执行；完全不设置沿用原行为。空字符串、未知字段、重复仓库名（忽略大小写）或 ID 均拒绝；每份策略登记 1–100 个仓库。示例值须替换：
+
+```json
+{"mode":"required","repositories":[{"repository":"example/service","repositoryId":123,"workflowId":456,"workflowBlobSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+```
+
+1. 运维者审阅应用仓库 `.github/workflows/sba-preflight.yml` 及其调用的脚本、依赖和工具链。必须校验所选提交与实际检出的 HEAD 一致，按正式环境构建，关键步骤不能条件跳过或忽略失败。禁止生产凭据、写权限、OIDC、持久化检出凭据及不可信缓存。固定依赖版本。用 `git rev-parse <approved-sha>:.github/workflows/sba-preflight.yml` 取 **Git blob SHA**，不是提交 SHA；工作流变更后需重新审阅。两个数字分别是应用仓库和该工作流的 GitHub ID。
+2. 在目标提交上独立执行该工作流。平台通过应用 GitHub 连接读取 Git 树与 Actions 记录（需要 Contents、Actions 读取权限），不会自动触发预检或向其传递部署秘密。平台核验的是指定工作流的运行结果，不能仅凭成功状态证明每个脚本都正确执行或仓库未自行注入秘密。
+3. 新建、升级、预升级和修复候选在计划和首次提交时均检查：普通文件及固定 blob、同仓库和提交、指定工作流按 `workflow_dispatch` 和 `head_sha` 查询的首条记录、首次尝试、无关联 PR、创建不超过 24 小时且已成功。普通 CI、重跑、排队及失败不算通过，不向前寻找旧成功。计划摘要绑定 `repositoryId`、`workflowId`、`workflowBlobSha`、`sourceSha`、`runId`、`createdAt`（毫秒）。
+4. HTTP 409：`preflight-policy-invalid` 为策略或登记错误，`preflight-unavailable` 为无法安全读取，`preflight-workflow-mismatch` 为身份或文件不匹配，`preflight-required` 为缺记录，`preflight-not-passed` 为未通过，`preflight-expired` 为时间无效。提交前证明变化也会使原计划失效。只读目录、已接收任务的准备恢复和独立验证、原预览清理以及旧固定策略通道不会重新选择构建证明。
+
 ## 下一层验证
 
 - 先测试各动作的请求、结果、退出码、超时、失败诊断和秘密不泄漏。

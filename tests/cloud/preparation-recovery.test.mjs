@@ -5,6 +5,7 @@ import { connectedFixture } from './connected-fixture.mjs';
 import { declaration } from './deployment-fixture.mjs';
 import { previewFixture } from './preview-fixture.mjs';
 import { updatedSha } from './service-fixture.mjs';
+import { mockPreflight, preflightBindings } from './preflight-fixture.mjs';
 
 const account = 'a'.repeat(32), task = () => 'dc-' + randomUUID().replaceAll('-', '');
 async function fixture() {
@@ -134,7 +135,8 @@ test('stale connection and retained account lane reject recovery before resource
 });
 
 test('uninitialized single-account service update blocked by account-lane-busy waits for lane release and resumes once', async () => {
-  const f = await previewFixture();
+  const f = await previewFixture(preflightBindings);
+  const proof = mockPreflight(f.state);
   try {
     const first = (await f.service('plan', f.input)).json();
     assert.equal((await f.submit(first)).status, 200);
@@ -166,6 +168,8 @@ test('uninitialized single-account service update blocked by account-lane-busy w
 
     await locks.release(blocker);
     await f.f.restart();
+    assert.equal(update.plan.application.preflight.runId, proof.id);
+    proof.id++; // A later successful run must not replace the original reservation's proof.
     const confirmation = await f.service('resume-plan', { taskId: update.taskId });
     assert.equal(confirmation.status, 200, confirmation.text);
     const { instance, ...body } = confirmation.json();

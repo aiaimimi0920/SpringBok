@@ -71,6 +71,8 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
   const repository = applicationRepository(github.row, record.service.application.repository);
   const token = await openToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, github.row, github.sealed);
   const application = await readApplication(vault.env, repository, record.service.application.sourceSha, token);
+  // Reconstruct the accepted digest, not a new plan with a later run or policy.
+  if (record.preflight) application.preflight = record.preflight;
   const parent = connectedStub(vault.env, record.service.parentTaskId);
   const { plan: old } = await parent.bootstrap(owner), parentJob = await parent.inspect(owner);
   requireSba(parentJob && ['succeeded', 'deployed-unverified'].includes(parentJob.status) && parentJob.result?.status === parentJob.status);

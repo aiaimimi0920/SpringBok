@@ -1,4 +1,4 @@
-import { newerVersion, valueAt } from './service-model.mjs';
+import { newerVersion, valueAt, serviceErrors } from './service-model.mjs';
 import { resourceLabels } from './resource-model.mjs';
 import { importFields, importWorkerOptions, importDraft, importReview } from './service-import.js';
 import { createServiceList } from './service-list.js';
@@ -106,28 +106,8 @@ async function request(path, body, timeoutMs = 0) {
     throw new Error('身份验证失败，请重新登录');
   }
   if (!response.ok) {
-    const messages = new Map([
-      ['domain-registration-stale', '域名登记已变化，请重新选用域名'],
-      ['domain-zone-read-failed', '无法读取所选域名，请检查 Cloudflare 连接的 Zone 读取权限'],
-      ['domain-zone-mismatch', '所选域名的账户、名称或启用状态已变化'],
-      ['domain-dns-read-failed', '无法核对 DNS，请检查 Cloudflare 连接的 DNS 读取权限'],
-      ['domain-dns-not-empty', '所选子域名已有 DNS 记录，请更换子域名'],
-      ['email-routing-read-failed', '无法读取邮件路由，请检查 Cloudflare 读取权限'],
-      ['email-routing-zone-mismatch', '收信根域与 Cloudflare 账户不匹配'],
-      ['email-routing-not-ready', '所选根域的 Email Routing 尚未就绪'],
-      ['email-routing-rule-unsupported', '当前 catch-all 配置不受支持'],
-      ['email-routing-occupied', '收信路由已被占用或归属已变化'],
-      ['connection-unavailable', '所选连接已失效、已停用或版本过期，请重新核验连接'],
-      ['resource-listing-expired', '云资源目录已超过 5 分钟有效期，请重新读取资源'],
-      ['account-lane-busy', '该云账户存在在途或待处理任务，当前执行通道已占用'],
-      ['resource-identity-conflict', '目标 Worker、域名或存储已被其他实例占用'],
-      ['version-not-newer', '候选版本必须高于当前已部署版本且提交 SHA 不同'],
-      ['declaration-incompatible', '候选版本部署声明、运行环境或绑定配置与当前实例不兼容'],
-      ['capacity-limit-reached', '资源或任务登记数量已达上限'],
-      ['github-upstream-unavailable', '无法从 GitHub 读取该提交的应用声明，请检查提交与仓库权限']
-    ]);
     const result = await response.json().catch(() => null);
-    throw new Error(messages.get(result?.error) ?? (path.endsWith('/plan') ? '计划校验失败：检查版本兼容性、连接、资源与公开配置' : '读取或操作未确认，请检查连接权限与平台状态'));
+    throw new Error(serviceErrors.get(result?.error) ?? (path.endsWith('/plan') ? '计划校验失败：检查版本兼容性、连接、资源与公开配置' : '读取或操作未确认，请检查连接权限与平台状态'));
   }
   return await response.json();
   } finally { if (timer) clearTimeout(timer); if (controller) activeControllers.delete(controller); }
@@ -520,6 +500,7 @@ async function prepare(event) {
       if(!currentDialog(version,pageVersion))return;
       preview = result; const details = element('dl'), plan = result.plan;
       for(const [label,value] of [['修复操作',plan.application.manifest.repairs.find(row=>row.id===repairId).name],['原任务',plan.operation.previousTaskId],['错误代码',plan.operation.context.errorCode],['目标版本',`v${plan.application.manifest.version} · ${plan.application.sourceSha}`],['环境',plan.policy.environment],['绑定资源',Object.values(plan.resources).map(row=>`${row.name} · ${row.remoteId}`).join('、') || '—'],['目标',updateTarget.instance.targets.map(row=>row.value).join('、') || '—']])details.append(element('dt',label),element('dd',value));
+      showPreflight(details, plan);
       const cleanup = plan.operation.context.cleanup;
       const risk = element('p', cleanup ? '将永久删除以上测试资源及其中的数据，不删除原线上环境。' : '将运行所选版本的修复代码并修改目标云资源；失败可能留下部分变更，不会自动重试。');risk.dataset.tone='warning';
       const list = element('ul');
@@ -530,6 +511,7 @@ async function prepare(event) {
       const result = await request(api + 'plan', { action: 'rehearse', instanceId: updateTarget.instance.id, previousTaskId: updateTarget.taskId, sourceSha: data.sourceSha, environment: testEnvironment });
       if (!currentDialog(version, pageVersion)) return;
       preview = result; const details = element('dl');
+      showPreflight(details, result.plan);
       for (const [label, value] of [['源环境', updateTarget.instance.environment], ['当前版本', 'v' + updateTarget.instance.application.version], ['目标版本', `v${data.manifest.version} · ${data.sourceSha}`], ['测试环境', result.plan.policy.environment], ['测试地址', result.plan.operation.context.urls.join('、') || '—'], ['独立资源', Object.values(result.plan.resources).map(row => row.name).join('、') || '—']]) details.append(element('dt', label), element('dd', value));
       const risk = element('p', '将复制当前数据到独立测试资源并执行迁移，可能产生云资源费用。线上服务不切换。'); risk.dataset.tone = 'warning';
       $('service-review').replaceChildren(details, risk); dialogNotice(''); return;
@@ -598,6 +580,7 @@ async function prepare(event) {
     const result = await request(api + 'plan', body); if (!currentDialog(version, pageVersion)) return; preview = result;
     const details = element('dl');
     const plan = result.plan;
+    showPreflight(details, plan);
     if(administrator)details.append(element('dt','管理员邮箱'),element('dd',adminProfiles.find(row=>row.id===administrator.profile.id).email),element('dt','管理员密码'),element('dd',administrator.override?'本次配置':'已保存的默认密码'));
     for (const [label, value] of [['服务', plan.application.manifest.name], ...(updateTarget ? [['当前版本', `v${updateTarget.instance.application.version} · ${updateTarget.instance.application.sourceSha}`]] : []), ['版本', `v${plan.application.manifest.version} · ${plan.application.sourceSha}`], ['环境', plan.policy.environment], ['账户', connections.find(row => row.id === cloudflare.id)?.accountName ?? connections.find(row => row.id === cloudflare.id)?.target], ['绑定资源', Object.values(plan.resources).map(row => `${resourceLabels[row.kind]} · ${row.name}`).join('、') || '—']]) details.append(element('dt', label), element('dd', value));
     if (automatic) {
@@ -608,6 +591,10 @@ async function prepare(event) {
     $('service-review').replaceChildren(details, risk); dialogNotice('');
   } catch (error) { if (currentDialog(version, pageVersion)) dialogNotice(error instanceof SyntaxError ? 'JSON 配置格式不正确' : error.message, 'error'); }
   finally { if (currentDialog(version, pageVersion)) { busy = false; controls(); if (preview) $('service-back').focus(); } }
+}
+function showPreflight(details, plan) {
+  const proof = plan.application.preflight;
+  if (proof) details.append(element('dt', '构建预检'), element('dd', `通过 · #${proof.runId}`));
 }
 async function submit() {
   if (importing) { await submitImport(); return; }

@@ -56,7 +56,7 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     return { request: accepted, requestJson, requestDigest,
       title: `sba:${accepted.taskId}:${requestDigest}`, artifactName: `sba-result-${accepted.taskId}-${requestDigest}` };
   }
-  async function readFiles(sourceSha, filenames, optional = false) {
+  async function sourceTree(sourceSha) {
     if (typeof sourceSha !== 'string' || !shaPattern.test(sourceSha)) fail('SBA_GITHUB_REQUEST_INVALID');
     const source = `https://api.github.com/repos/${c.applicationRepository}/git`;
     const commit = await api(`${source}/commits/${sourceSha}`);
@@ -72,8 +72,21 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
         fail('SBA_GITHUB_MANIFEST_INVALID');
       return matches[0].sha;
     }
+    return { source, treeEntries, entry, root: await treeEntries(commit.tree.sha) };
+  }
+  async function preflightEvidence(sourceSha, workflowId) {
+    if (!positiveId(workflowId)) fail('SBA_GITHUB_REQUEST_INVALID');
+    const { treeEntries, entry, root } = await sourceTree(sourceSha);
+    const github = await treeEntries(entry(root, '.github', 'tree', '040000'));
+    const workflows = await treeEntries(entry(github, 'workflows', 'tree', '040000'));
+    const blob = entry(workflows, 'sba-preflight.yml', 'blob', '100644');
+    // Do not filter on success: a newer failed or pending run invalidates older evidence.
+    const runs = await api(`https://api.github.com/repos/${c.applicationRepository}/actions/workflows/${workflowId}/runs?head_sha=${sourceSha}&event=workflow_dispatch&per_page=1`);
+    return { blob, runs };
+  }
+  async function readFiles(sourceSha, filenames, optional = false) {
     // Contents API 可能解引用仓库内 symlink，必须先核对 Git tree mode。
-    const root = await treeEntries(commit.tree.sha);
+    const { source, treeEntries, entry, root } = await sourceTree(sourceSha);
     if (optional && !root.some(item => item?.path === '.sba')) return null;
     const directory = await treeEntries(entry(root, '.sba', 'tree', '040000'));
     const targets = filenames.map(filename => ({ filename, blobSha: entry(directory, filename, 'blob', '100644') }));
@@ -183,5 +196,5 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     if (run.status !== 'completed' || run.conclusion !== 'success') fail('SBA_GITHUB_RUN_NOT_SUCCESSFUL');
     return { runId, requestDigest: binding.requestDigest, executorSha: c.executorSha };
   }
-  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun });
+  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun });
 }

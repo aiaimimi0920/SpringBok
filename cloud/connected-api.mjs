@@ -37,6 +37,7 @@ export async function submitConnected(env,session,input){
   // 检查最终公开配置，而非只查资源声明；这是配置冲突保护，不是对应用代码的沙箱。
   const legacy=legacyIdentities(sbaPolicy(env).configuration),observed=deploymentIdentities(plan);
   requireSba(observed.length<=256);requirePlan(observed.every(value=>!legacy.includes(value)),'resource-identity-conflict');
+  requireSba(input.expiresAt>Date.now());
   const reservation=await vault.reserveDeployment(session.actor,input.taskId,plan);
   if(reservation.alreadyReserved)return connectedState(env,session.actor,input.taskId);
   return executeReserved(env,session.actor,input.taskId,plan,reservation);

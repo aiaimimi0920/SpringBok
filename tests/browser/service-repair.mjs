@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { serviceBrowser, ready } from './service-fixture.mjs';
 import { previewManifest } from '../sba-preview-fixture.mjs';
 import { updatedSha } from '../cloud/service-fixture.mjs';
-const suite=await serviceBrowser({ENABLE_SERVICE_REPAIR:'yes'}),{page,state,service,submit,machine,receipt,api,errors,requests,input,github}=suite;
+import { mockPreflight, preflightBindings } from '../cloud/preflight-fixture.mjs';
+const suite=await serviceBrowser({ENABLE_SERVICE_REPAIR:'yes',...preflightBindings}),{page,state,service,submit,machine,receipt,api,errors,requests,input,github}=suite;
 const directory=process.env.UI_EVIDENCE_DIR??'test-results';await mkdir(directory,{recursive:true});
 try{
+  const proof=mockPreflight(state);
   state.manifestOverride={schemaVersion:3,actions:previewManifest().actions};
   const original=(await service('plan',{...input,github,repository:'owner/repo'})).json();assert.equal((await submit(original)).status,200);
   receipt(await(await machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED',diagnostics:{
@@ -53,9 +55,13 @@ try{
   await page.getByRole('button',{name:'读取版本',exact:true}).click();
   await page.waitForFunction(()=>!document.getElementById('service-submit').disabled);
   assert.equal(await page.locator('#service-repair').inputValue(),'admin-publish');
+  proof.conclusion='failure';await page.locator('#service-submit').click();
+  await page.locator('#service-dialog-notice').filter({hasText:'该提交的构建预检尚未通过'}).waitFor();
+  assert.equal(state.dispatches,1);proof.conclusion='success';
   await page.clock.install({time:new Date()});
   await page.locator('#service-submit').click();await page.locator('#service-review').waitFor({state:'visible'});
   assert.match(await page.locator('#service-review').textContent(),/ADMIN_PUBLISH_FAILED/);
+  assert.match(await page.locator('#service-review').textContent(),/构建预检通过 · #1234/);
   assert.match(await page.locator('#service-review').textContent(),new RegExp(original.taskId));assert.equal(state.dispatches,1);
   for(const width of [1440,390,320]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:join(directory,`service-repair-${width}.png`)});}
   const submitsBefore=requests.filter(row=>row.path.endsWith('/submit')).length;
@@ -82,6 +88,6 @@ try{
   const permit=await(await machine()).json();receipt(permit,'succeeded',{checks:['repair-completed','data-preserved','unchanged-resources-verified','service-ready'].map(id=>({id,passed:true}))});
   await ready(page);assert.equal(await page.getByRole('button',{name:'修复',exact:true}).count(),0);
   assert.deepEqual((await api('state',{taskId:original.taskId})).json().job,parent.job);
-  const repairPlans=requests.filter(r=>r.path.endsWith('/plan')&&r.body?.action==='repair');assert.equal(repairPlans.length,2);
+  const repairPlans=requests.filter(r=>r.path.endsWith('/plan')&&r.body?.action==='repair');assert.equal(repairPlans.length,3);
   assert.deepEqual(errors,[]);console.log('Repair bound repository/connection and fixed SHA without tags, preview/back/cancel, one dispatch, unchanged parent and responsive UI passed.');
 }finally{await suite.close();}

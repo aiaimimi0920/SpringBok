@@ -60,6 +60,50 @@ test('v3 times legacy entrypoints and reports uncertain execution without inferr
   assert.deepEqual(JSON.parse(await readFile(lost.receiptPath, 'utf8')), lost.result);
 });
 
+test('v3 mailbox forwards only validated events and acknowledges persistence before the child continues', async t => {
+  const f = await fixture(t, { ...manifest, schemaVersion: 3, actions: { ...manifest.actions,
+    preview: { timeoutSeconds: 60 }, 'destroy-preview': { timeoutSeconds: 60 } } });
+  const events = [], event = { sequence: 1, id: 'build-runtime', status: 'started', effects: 'NONE', resources: [] };
+  const run = (child, checkpoint) => executeCheckout({ checkout: f.root, request: f.input, tempRoot: f.base,
+    environment: { DEPLOY_TOKEN: 'test', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'private' }, checkpoint,
+    invoke: async ({ resultPath, environment }) => {
+      assert.equal(environment.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+      await child(environment.SBA_CHECKPOINT_DIR);
+      await writeFile(resultPath, JSON.stringify({ ...receipt(f.input), schemaVersion: 3 }));
+      return { exitCode: 0, timedOut: false };
+    } });
+  const send = async row => { events.push(row); return { sequence: row.sequence }; };
+  const publish = async (dir, row) => {
+    const name = join(dir, `checkpoint-${row.sequence}`);
+    await writeFile(name + '.tmp', JSON.stringify(row)); await rename(name + '.tmp', name + '.json');
+  };
+  const completed = { ...event, sequence: 2, status: 'succeeded' };
+  const ok = await run(async dir => {
+    for (const row of [event, completed]) {
+      await publish(dir, row);
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        try { assert.equal(await readFile(join(dir, `checkpoint-${row.sequence}.ack`), 'utf8'), ''); break; }
+        catch (error) { if (error.code !== 'ENOENT' || Date.now() > deadline) throw error; }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+  }, send);
+  assert.equal(ok.result.status, 'deployed-unverified'); assert.deepEqual(events, [event, completed]);
+  const early = await run(dir => publish(dir, event), send);
+  assert.equal(early.result.errorCode, 'SBA_CHECKPOINT_UNCONFIRMED');
+  const gap = await run(dir => publish(dir, completed), send);
+  assert.equal(gap.result.errorCode, 'SBA_CHECKPOINT_UNCONFIRMED');
+  const invalid = await run(async dir => {
+    await publish(dir, { ...event, extra: 'private' }); await new Promise(resolve => setTimeout(resolve, 400));
+  }, send);
+  assert.equal(invalid.result.status, 'unknown'); assert.equal(events.length, 2);
+  const lost = await run(async dir => {
+    await publish(dir, event); await new Promise(resolve => setTimeout(resolve, 500));
+  }, async () => { throw new Error('private provider exception'); });
+  assert.equal(lost.result.status, 'unknown');assert.doesNotMatch(JSON.stringify(lost.result), /private/);
+});
+
 test('checkout requires exact SHA, clean files and the configured GitHub repository', async t => {
   const f = await fixture(t);
   assert.equal((await inspectCheckout(f.root, f.input)).manifest.id, manifest.id);

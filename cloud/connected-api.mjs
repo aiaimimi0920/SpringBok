@@ -14,6 +14,7 @@ import { sbaDiagnosticHeaders } from '../src/sba/diagnostics.mjs';
 import { missingDeadlineReceipt } from './late-receipt.mjs';
 import { needsDispatchDiscovery } from './sba-store.mjs';
 import { repairedCleanup } from '../src/sba/cleanup-repair.mjs';
+import { checkpointEligible } from './deployment-checkpoints.mjs';
 export const connectedEnabled=env=>env.ENABLE_CONNECTED_DEPLOYMENTS==='yes'&&!!env.CONNECTED_TASKS&&!!env.DEPLOYMENT_LOCKS;
 const vaultFor=(env,owner)=>env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${owner}`));
 import { reply } from './api-response.mjs';
@@ -112,12 +113,13 @@ export async function connectedMachineRouter(request,env,readBody){
   let input,bodyError;
   let phase='body',reason='rejected',sourceFailure={};
   const url=new URL(request.url),isReceipt=url.pathname==='/sba/v2/receipt';
-  if(request.method==='POST'&&['/sba/v2/permit','/sba/v2/source','/sba/v2/receipt'].includes(url.pathname))try{input=await readBody(request,isReceipt?65536:2048);}catch(error){bodyError=error;}
+  const isCheckpoint=url.pathname==='/sba/v2/checkpoint';
+  if(request.method==='POST'&&['/sba/v2/permit','/sba/v2/source','/sba/v2/receipt','/sba/v2/checkpoint'].includes(url.pathname))try{input=await readBody(request,isReceipt?65536:2048);}catch(error){bodyError=error;}
   if(typeof input?.taskId!=='string'||!input.taskId.startsWith('dc-'))return sbaMachineRequest(request,env,async()=>{if(bodyError)throw bodyError;return input;});
   try{
     requireSba(connectedEnabled(env));
-    if(isReceipt){
-      exactSba(input,['taskId','envelope']);connectedTaskId(input.taskId);
+    if(isReceipt||isCheckpoint){
+      exactSba(input,isCheckpoint?['taskId','requestDigest','permitId','event']:['taskId','envelope']);connectedTaskId(input.taskId);
       phase='pending';
       const stub=connectedStub(env,input.taskId),record=await stub.bootstrap(),policy=record.plan.policy;
       phase='request';
@@ -126,6 +128,7 @@ export async function connectedMachineRouter(request,env,readBody){
       phase='oidc';
       const identity=await verifyOidc(auth.slice(7),policy,{onReject:value=>{reason=value;}});
       phase='receipt';
+      if(isCheckpoint)return reply(await stub.checkpoint(identity.runId,input));
       requireSba(input.envelope?.runId===identity.runId);
       const summary=await stub.settle(record.owner,input.envelope);
       if(!record.plan.verificationOf&&['succeeded','deployed-unverified'].includes(summary.job?.status)){
@@ -167,7 +170,8 @@ export async function connectedMachineRouter(request,env,readBody){
     const secrets={};for(const name of policy.secretNames)secrets[name]=record.plan.verificationOf?'verification-not-applicable':await vault.deploymentCredential(record.owner,input.taskId,mapping[name]);
     phase='permit';
     const permit=await stub.permit(input.taskId,input.requestDigest,identity.runId);
-    return reply({...permit,secrets,receiptEndpoint:`${policy.runnerOrigin}/sba/v2/receipt`});
+    return reply({...permit,secrets,receiptEndpoint:`${policy.runnerOrigin}/sba/v2/receipt`,
+      ...(checkpointEligible(permit.request)?{checkpointEndpoint:`${policy.runnerOrigin}/sba/v2/checkpoint`}:{})});
   }catch{
     const response=reply({error:'SBA_PERMIT_DENIED'},403);
     for(const [key,value] of Object.entries(sbaDiagnosticHeaders({phase,reason,...sourceFailure})))response.headers.set(key,value);

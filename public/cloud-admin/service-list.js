@@ -20,11 +20,22 @@ export function createServiceList(page) {
     details.addEventListener('toggle', () => { if (details.isConnected) details.open ? statistics.add(key) : statistics.delete(key); });
     return details;
   }
+  const effects = { NONE: '无写入', COMMITTED: '已写入', POSSIBLE: '可能已写入' };
+  function appendCheckpoints(panel, key, journal) {
+    if (!journal?.events?.length) return;
+    const data = element('dl');
+    const states = { started: '已开始', succeeded: '已完成', failed: '失败', unknown: '未确认' };
+    for (const {event, recordedAt} of journal.events) {
+      const resources = event.resources.map(item => item.key).join('、');
+      data.append(element('dt', `${event.sequence} · ${event.id}`),
+        element('dd', [states[event.status], effects[event.effects], resources, new Date(recordedAt).toLocaleString()].filter(Boolean).join(' · ')));
+    }
+    panel.append(fold(key, `应用检查点 · ${journal.events.length} 条`, data));
+  }
   function appendDiagnostics(panel, key, result, label) {
     const d = result?.diagnostics;
     if (!d) return;
     const data = element('dl');
-    const effects = { NONE: '无写入', COMMITTED: '已写入', POSSIBLE: '可能已写入' };
     const states = { succeeded: '成功', failed: '失败', unknown: '未确认', skipped: '跳过' };
     const recovery = { NEW_BUILD_REQUIRED: '需重新构建', RECONCILE_REQUIRED: '需核对现场',
       RETRY_AFTER_REVIEW: '审核后评估重试', MANUAL_REVIEW: '需人工核查' };
@@ -144,6 +155,7 @@ export function createServiceList(page) {
         const info = element('dl');
         for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
         detailPanel.append(info);
+        appendCheckpoints(detailPanel, id + '/checkpoints', state?.checkpoints);
         appendDiagnostics(detailPanel, id + '/diagnostics', state?.job?.result, '执行诊断');
         if (state?.observation) {
           const observed = state.observation, proof = element('dl');
@@ -188,6 +200,7 @@ export function createServiceList(page) {
             finally { button.disabled = false; }
           });
           itemRow.append(button);
+          appendCheckpoints(itemRow, id + '/history-checkpoints/' + item.taskId, cached?.checkpoints);
           appendDiagnostics(itemRow, id + '/history-diagnostics/' + item.taskId, cached?.job?.result, '历史诊断');
           itemRow.append(output); records.append(itemRow);
         }

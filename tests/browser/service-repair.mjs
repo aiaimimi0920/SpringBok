@@ -11,7 +11,11 @@ try{
   const proof=mockPreflight(state);
   state.manifestOverride={schemaVersion:3,actions:previewManifest().actions};
   const original=(await service('plan',{...input,github,repository:'owner/repo'})).json();assert.equal((await submit(original)).status,200);
-  receipt(await(await machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED',diagnostics:{
+  const initialPermit=await(await machine()).json();
+  const event={sequence:1,id:'admin-publish',status:'started',effects:'POSSIBLE',resources:[{key:'target-0',versionDigest:'e'.repeat(64)}]};
+  const checkpoint=await machine('checkpoint',{body:JSON.stringify({taskId:original.taskId,permitId:initialPermit.permitId,requestDigest:state.digest,event})});
+  assert.equal(checkpoint.status,200);
+  receipt(initialPermit,'unknown',{errorCode:'ADMIN_PUBLISH_FAILED',diagnostics:{
     failedStep:'admin-publish',category:'WRITE_UNCONFIRMED',effects:'POSSIBLE',retryable:false,recovery:'RECONCILE_REQUIRED',
     stages:[{id:'runtime-build',status:'succeeded',effects:'NONE',durationMs:123},
       {id:'admin-publish',status:'unknown',effects:'POSSIBLE',durationMs:0}]}});
@@ -19,6 +23,8 @@ try{
   state.tagPages=[];
   await ready(page);
   await page.getByRole('button',{name:'详情',exact:true}).click();
+  await page.getByText('应用检查点 · 1 条',{exact:true}).press('Enter');
+  await page.getByText('已开始 · 可能已写入 · target-0').waitFor();
   const timeline = page.locator('details').filter({has:page.locator('summary',{hasText:'执行诊断 · 2 阶段'})});
   await timeline.locator('summary').press('Enter');
   await timeline.getByText('未确认 · 可能已写入 · 0 ms',{exact:true}).waitFor();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { connectedFixture } from './connected-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 import { randomUUID } from 'node:crypto';
+import { manifest } from './sba-fixture.mjs';
 const nextTask=()=>`dc-${randomUUID().replaceAll('-','')}`;
 test('service index projects one head per instance, preserving legacy identity and exact history', async t => {
   const { f, auth } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
@@ -228,6 +229,7 @@ test('direct OIDC receipt callback and DO alarm settle tasks and release account
     const first=await preview();await submit(first);
     const permit=await (await machine()).json();
     assert.equal(permit.receiptEndpoint,'https://runner.example.invalid/sba/v2/receipt');
+    assert.equal(permit.checkpointEndpoint,undefined);
     const r=state.request;
     const envelope={schemaVersion:1,runId:456,runAttempt:1,executorSha:state.executorSha,requestDigest:state.digest,permitId:permit.permitId,
       result:{schemaVersion:r.schemaVersion,taskId:r.taskId,action:r.action,sourceSha:r.sourceSha,applicationVersion:r.applicationVersion,status:'succeeded',checks:[{id:'synthetic-check',passed:true}]}};
@@ -248,4 +250,42 @@ test('direct OIDC receipt callback and DO alarm settle tasks and release account
     assert.ok(typeof scheduled==='number'&&scheduled>0,'permit schedules DO alarm');
     assert.equal((await b.api('state',{taskId:plan.taskId})).json().job.status,'succeeded');
   }finally{await b.f.close();}
+});
+
+test('v3 checkpoint survives interruption, is authenticated and ordered, and cannot settle or reopen the task',async()=>{
+  const {f,state,preview,submit,machine,api,token,receipt}=await connectedFixture();try{
+    state.manifest={...manifest,schemaVersion:3,actions:{...manifest.actions,preview:{timeoutSeconds:60},'destroy-preview':{timeoutSeconds:60}}};
+    const plan=await preview(),taskId=plan.taskId;assert.equal((await submit(plan)).status,200);
+    const first={sequence:1,id:'database-migration',status:'started',effects:'POSSIBLE',resources:[{key:'resource-database',versionDigest:'1'.repeat(64)}]};
+    let permitId='1'.repeat(64);
+    const send=(event,patch={},claims={})=>machine('checkpoint',{headers:{authorization:`Bearer ${token(claims)}`,'content-type':'application/json'},
+      body:JSON.stringify({taskId,requestDigest:state.digest,permitId,event,...patch})});
+    assert.equal((await send(first)).status,403);
+    const permit=await (await machine()).json();permitId=permit.permitId;
+    assert.equal(permit.checkpointEndpoint,'https://runner.example.invalid/sba/v2/checkpoint');
+    for(const patch of [{permitId:'2'.repeat(64)},{requestDigest:'3'.repeat(64)},{taskId:nextTask()},{extra:true}])assert.equal((await send(first,patch)).status,403);
+    for(const claims of [{run_id:'789'},{run_attempt:'2'}])assert.equal((await send(first,{},claims)).status,403);
+    for(const patch of [{sequence:2},{status:'succeeded'},{id:'bad data'},{effects:'COMMITTED'},{message:'private'},
+      {resources:[]},{resources:[{key:'target-99',versionDigest:'1'.repeat(64)}]}])assert.equal((await send({...first,...patch})).status,403);
+    const acks=await Promise.all([send(first),send(first)]);
+    for(const ack of acks)assert.deepEqual(await ack.json(),{sequence:1});
+    assert.equal((await send({...first,id:'conflict'})).status,403);
+    await f.restart();
+    const interrupted=await api('state',{taskId});assert.equal(interrupted.status,200,interrupted.text);
+    const {checkpoints,job}=interrupted.json();assert.equal(job.status,'running');assert.equal(job.result,null);
+    assert.equal(checkpoints.binding.instanceId,taskId);assert.equal(checkpoints.binding.sourceSha,state.request.sourceSha);
+    assert.equal(checkpoints.binding.planDigest,plan.plan.digest);assert.equal(checkpoints.binding.runId,456);
+    assert.match(checkpoints.binding.inventoryDigest,/^[a-f0-9]{64}$/);
+    assert.deepEqual(checkpoints.events.map(row=>row.event),[first]);assert.ok(!interrupted.text.includes(permitId));
+    assert.equal((await machine()).status,403);
+    const completed={...first,sequence:2,status:'succeeded',effects:'COMMITTED',resources:[{key:'resource-database',versionDigest:'2'.repeat(64)}]};
+    assert.equal((await send({...completed,resources:[{key:'target-0',versionDigest:'2'.repeat(64)}]})).status,403);
+    assert.equal((await send(completed)).status,200);
+    const last={...first,id:'worker-publish',sequence:3,resources:[{key:'target-0',versionDigest:'3'.repeat(64)}]};
+    assert.equal((await send(last)).status,200);
+    receipt(permit,'unknown');const final=(await api('reconcile',{taskId})).json();
+    assert.equal(final.job.status,'unknown');assert.deepEqual(final.checkpoints.events.map(row=>row.event),[first,completed,last]);
+    assert.equal((await send({...last,sequence:4,status:'unknown'})).status,403);
+    assert.equal((await api('state',{taskId})).json().job.status,'unknown');assert.equal(state.dispatches,1);
+  }finally{await f.close();}
 });

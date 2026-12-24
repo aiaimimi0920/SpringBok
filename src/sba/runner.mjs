@@ -5,6 +5,7 @@ import { devNull } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import { validateManifest, validateRequest, validateResult } from './contract.mjs';
 import { WINDOWS_RUNTIME, runtimeProfile } from './runtime.mjs';
+import { checkpointMailbox } from './checkpoint-mailbox.mjs';
 
 const reject = () => { throw new Error('SBA_RUNNER_PREFLIGHT_FAILED'); };
 const inside = (root, path) => {
@@ -198,7 +199,7 @@ export async function readExecutionResult(path, request, execution) {
 }
 
 // tempRoot 必须是执行器控制的目录；每次新建独立输入/输出位置，不接受旧结果。
-export async function executeCheckout({ checkout, request, tempRoot, environment = process.env, invoke = invokePowerShell }) {
+export async function executeCheckout({ checkout, request, tempRoot, environment = process.env, invoke = invokePowerShell, checkpoint }) {
   const checked = await inspectCheckout(checkout, request);
   if (invoke === invokePowerShell) nativeEntrypointInterpreter(checked.manifest);
   const temporary = await realpath(tempRoot);
@@ -208,6 +209,10 @@ export async function executeCheckout({ checkout, request, tempRoot, environment
   const resultPath = join(directory, 'application-result.json');
   const childEnvironment = applicationEnvironment(environment, checked.manifest, directory, checked.input);
   await writeFile(requestPath, JSON.stringify(checked.input), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  const enabled = checked.input.schemaVersion === 3 && checked.input.action !== 'verify' && typeof checkpoint === 'function';
+  const mailbox = enabled ? await mkdtemp(join(directory, 'checkpoints-')) : null;
+  const stop = enabled ? checkpointMailbox(mailbox, regularFile, checkpoint) : null;
+  if (enabled) childEnvironment.SBA_CHECKPOINT_DIR = mailbox;
   let execution;
   const started = performance.now();
   try {
@@ -215,7 +220,11 @@ export async function executeCheckout({ checkout, request, tempRoot, environment
       timeoutSeconds: checked.manifest.actions[checked.input.action].timeoutSeconds });
   } catch { execution = { exitCode: null, timedOut: false }; }
   const elapsed = Math.round(performance.now() - started);
-  const result = await readExecutionResult(resultPath, checked.input, execution);
+  const confirmed = !stop || await stop();
+  let result = await readExecutionResult(resultPath, checked.input, execution);
+  if (!confirmed && ['succeeded', 'deployed-unverified'].includes(result.status)) {
+    result = unknown(checked.input, 'SBA_CHECKPOINT_UNCONFIRMED');
+  }
   // Do not fabricate per-stage timings, override application telemetry, or clamp a timeout.
   if (checked.input.schemaVersion === 3 && elapsed <= 3600000 && result.diagnostics?.durationMs === undefined &&
       !result.diagnostics?.stages) {

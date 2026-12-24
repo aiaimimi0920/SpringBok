@@ -23,6 +23,33 @@ const base = { SBA_EXECUTOR_SHA: sha, GITHUB_SHA: sha, GITHUB_WORKFLOW_SHA: sha,
   SBA_REQUEST_JSON: requestJson, SBA_REQUEST_SHA256: requestDigest, SBA_RUNNER_ORIGIN: 'https://runner.example.invalid',
   ACTIONS_ID_TOKEN_REQUEST_URL: 'https://pipelines.actions.githubusercontent.com/oidc?api-version=1', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'synthetic-control-token' };
 const permit = { permitId: 'c'.repeat(64), requestDigest, request, manifest, secrets: { CLOUDFLARE_API_TOKEN: 'synthetic-deployment-token' } };
+test('connected v3 workflow binds checkpoint to the exact machine origin, digest, OIDC and permit', async t => {
+  const app = { ...manifest, schemaVersion: 3, actions: { ...manifest.actions,
+    preview: { timeoutSeconds: 60 }, 'destroy-preview': { timeoutSeconds: 60 } } };
+  const input = { ...request, schemaVersion: 3, taskId: 'dc-' + '1'.repeat(32) }, json = canonicalSba(input), digest = await sbaDigest(json);
+  const expected = `${base.SBA_RUNNER_ORIGIN}/sba/v2/checkpoint`;
+  const event = { sequence: 1, id: 'runtime-build', status: 'started', effects: 'NONE', resources: [] };
+  for (const endpoint of [expected, 'https://untrusted.invalid/sba/v2/checkpoint', undefined]) {
+    const root = await mkdtemp(join(tmpdir(), 'springbok-checkpoint-')); t.after(() => rm(root, { recursive: true, force: true }));
+    let sent = 0;
+    await runSbaWorkflow({ tempRoot: root, environment: { ...base, SBA_REQUEST_JSON: json, SBA_REQUEST_SHA256: digest },
+      checkout: async () => ({ root, input, manifest: app }),
+      execute: async ({checkpoint}) => {
+        if (endpoint === expected) assert.deepEqual(await checkpoint(event), {sequence:1});
+        else assert.equal(checkpoint, undefined);
+        return { result: {status:'unknown'} };
+      },
+      fetchImpl: async (url, options) => {
+        if (new URL(url).pathname === '/oidc') return Response.json({value:'synthetic-oidc'});
+        if (url === `${base.SBA_RUNNER_ORIGIN}/sba/v2/permit`) return Response.json({ ...permit, manifest:app,request:input,requestDigest:digest,checkpointEndpoint:endpoint });
+        assert.equal(url, expected); assert.equal(options.redirect, 'manual'); assert.equal(options.headers.authorization, 'Bearer synthetic-oidc');
+        assert.deepEqual(JSON.parse(options.body), {taskId:input.taskId,requestDigest:digest,permitId:permit.permitId,event});
+        sent++;return Response.json({sequence:1});
+      } });
+    assert.equal(sent, endpoint === expected ? 1 : 0);
+  }
+});
+
 test('workflow input binds fixed executor tag, task digest and first hosted attempt', async () => {
   assert.equal((await workflowInput(base)).runId, 456);
   for (const changed of [{ GITHUB_SHA: 'd'.repeat(40) }, { GITHUB_WORKFLOW_SHA: 'd'.repeat(40) }, { GITHUB_REF: 'refs/heads/main' },

@@ -14,6 +14,7 @@ import { missingDeadlineReceipt, validateLateEnvelope, recoveredJob } from './la
 import { sbaSummary } from './sba-control.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 import { recoverSbaReceipt } from '../src/sba/artifact.mjs';
+import { appendCheckpoint, readCheckpoints } from './deployment-checkpoints.mjs';
 export const connectedTaskId = value => { requireSba(typeof value==='string'&&/^dc-[a-f0-9]{32}$/.test(value));return value; };
 export const connectedStub = (env,taskId) => env.CONNECTED_TASKS.get(env.CONNECTED_TASKS.idFromName(`connected/v1/${connectedTaskId(taskId)}`));
 export const accountStub = (env,accountId) => {requireSba(deploymentScope(accountId));return env.DEPLOYMENT_LOCKS.get(env.DEPLOYMENT_LOCKS.idFromName(`deployment-account/v1/${accountId}`));};
@@ -43,9 +44,15 @@ export class ConnectedDeployment extends SbaDeployment {
     const job=observation?.job??raw;
     const snapshot=observation?{...base,...sbaSummary(observation.job),receiptRecovery:{original:sbaSummary(observation.record.original),observedAt:observation.record.observedAt}}:base;
     const sql=this.ctx.storage.sql;
+    const checkpoints=await readCheckpoints(sql,record,raw);
+    if(checkpoints)snapshot.checkpoints=checkpoints;
     const verification=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='connected_verification'").toArray().length?JSON.parse(sql.exec('SELECT record FROM connected_verification WHERE id=1').one().record):null;
     const laneReleased=this.laneReleased();
     return {uninitialized:false,record,job,snapshot,attempts,verification,laneReleased};
+  }
+  async checkpoint(runId,input) {
+    const record=await this.bootstrap(),job=await super.inspect(record.owner);
+    return this.ctx.blockConcurrencyWhile(()=>appendCheckpoint(this.ctx,record,job,runId,input));
   }
   laneReleased() {
     const sql=this.ctx.storage.sql;

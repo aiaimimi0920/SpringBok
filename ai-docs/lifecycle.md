@@ -100,7 +100,7 @@ await runApplication({
 - 为每个动作实现同名对象，`recover` 改用 `recovery[mode]`。SDK 核对输入、控制时间预算、记录阶段并原子输出结果。`ctx` 提供 `request`、`signal`、`remainingMs()`、`secret(name)`；秘密限动作白名单，修复仅开放所选描述的子集。应转发取消信号，并给结果留出时间。SDK 不提供 OIDC 或部署许可。
 - `steps` 最多 28 个，标识不重复且不以 `sdk-` 开头。纯读用 `readOnly: true`；写步骤必须用只读 `probe(ctx)` 在写前、写后实测同一组有序资源，返回下节 `resources` 数组。`verify` 动作禁止写。写入前必须收到持久确认；写入抛错、完成确认丢失或超时不会自动重试。步骤另有 `ctx.operationId`，按仓库、任务、提交和步骤派生，retry/resume 使用父任务标识；业务必须自行实现幂等与条件写。
 - `verify(ctx)` 必须返回真实 `{checks, lifecycle?}`，遵循各动作的成功合同。缺失适配器、空检查或检查未通过不能结算成功。离线单测可直接导入 `sdk/application.mjs` 的 `executeApplication({manifest,request,environment,checkpoint,adapter})`，其中 `checkpoint(event,signal)` 只能在确认已持久化后 resolve，失败须抛错；测试替身不等于平台验收。
-- 有 `executionPlan` 时，不使用普通 `steps`。可选 `prepare({module,artifact,prior,signal,request})` 仅纯读，按依赖最多三路，`prior` 为此前批次的结果 Map，`artifact` 是已验摘要的本地文件路径（data 为 null）。`validatePlan(ctx)` 须重新核对现场并返回 true；随后串行执行 `before` 步骤、未跳过模块的 `probe(ctx,module)` 与 `publish(ctx,module,prepared)`、`after` 步骤及验证。省略 prepare 时传文件路径或 null。写入仍须在业务锁内校验前置条件。
+- 有 `executionPlan` 时，不使用普通 `steps`。可选 `prepare({module,artifact,prior,signal,request})` 仅纯读，按依赖最多三路，`prior` 为此前批次的结果 Map，`artifact` 是同一文件描述符限量读取并验摘要的 Buffer（data 为 null）。`validatePlan(ctx)` 须重新核对现场并返回 true；随后串行执行 `before` 步骤、未跳过模块的 `probe(ctx,module)` 与 `publish(ctx,module,prepared)`、`after` 步骤及验证。省略 prepare 时传该 Buffer 或 null，不要按路径重读。写入仍须在业务锁内校验前置条件。
 - 恢复先调用 `reconcile(ctx)`，其 `{writer,versions}` 必须是实查的新任务持锁人和与计划完全一致的有序资源版本。retry/resume 的步骤必须匹配已完成前缀和断点；SDK 跳过前缀。recover/rollback 要单独实现补偿或回退，不会自动倒放步骤。
 
 ### 计时与跨项目统计

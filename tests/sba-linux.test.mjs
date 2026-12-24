@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LINUX_RUNTIME, WINDOWS_RUNTIME } from '../src/sba/runtime.mjs';
+import { exerciseNativeSDK } from './sba-sdk-native.mjs';
 import { executeCheckout, invokePowerShell, nativePowerShell, applicationEnvironment } from '../src/sba/runner.mjs';
 
 const native = process.env.SBA_NATIVE_LINUX_TEST === 'yes';
@@ -37,8 +38,12 @@ async function fixture(t) {
   git(['add', '.sba']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Synthetic Linux fixture']);
   const request = { schemaVersion: 3, taskId: 'task-linux', action: 'deploy', repository: 'owner/application', sourceSha: git(['rev-parse', 'HEAD']),
     applicationId: manifest.id, applicationVersion: manifest.version, environment: 'testing', configuration: {}, previous: null };
-  return { base, root, request };
+  return { base, root, request, git };
 }
+
+test('v3 SDK native Linux child waits for durable intent before publication on ubuntu-24.04', { skip: !native }, async t => {
+  await exerciseNativeSDK(await fixture(t),manifest);
+});
 
 test('native Linux interpreter is exact and never accepts the Windows runtime on this host', { skip: !native }, () => {
   assert.equal(process.platform, 'linux');

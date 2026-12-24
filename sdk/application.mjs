@@ -1,4 +1,5 @@
-import { lstat,readFile,writeFile,rename,realpath } from 'node:fs/promises';
+import { lstat,writeFile,rename,realpath } from 'node:fs/promises';
+import { regularBytes } from '../src/sba/regular-file.mjs';
 import { join,resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateManifest,validateRequest,validateResult } from '../src/sba/contract.mjs';
@@ -66,10 +67,11 @@ export async function executeApplication({manifest,request,environment,checkpoin
     if(executionPlan){
       enter('sdk-prepare','build');
       const outputs=await prepareModules(app.pipeline,executionPlan.skip,async(m,prior)=>{
-        const artifact=m.kind==='data'?null:join(environment.SBA_BUILD_DIR,`module-${m.id}`);
-        if(artifact){
-          const row=executionPlan.artifacts.find(a=>a.id===m.id),info=await lstat(artifact);
-          ensure(info.isFile() && info.size===row.size && await hashBytes(await readFile(artifact))===row.sha256);
+        let artifact=null;
+        if(m.kind!=='data'){
+          const row=executionPlan.artifacts.find(a=>a.id===m.id);
+          artifact=await regularBytes(join(environment.SBA_BUILD_DIR,`module-${m.id}`),row.size);
+          ensure(artifact.length===row.size && await hashBytes(artifact)===row.sha256);
         }
         const args={module:m,artifact,prior,signal,request:structuredClone(input)};
         return definition.prepare?definition.prepare(args):artifact;
@@ -132,9 +134,9 @@ export async function runApplication(adapter) {
     const env=process.env,[a,input,b,output,...extra]=process.argv.slice(2);
     ensure(env.SBA_EXECUTE==='1' && a==='-RequestPath' && b==='-ResultPath' && !extra.length &&
       input===join(env.RUNNER_TEMP,'request.json') && output===join(env.RUNNER_TEMP,'application-result.json') && await realpath(input)===input);
-    const raw=await readFile(input);
-    ensure(raw.length<=49152 && await hashBytes(raw)===env.SBA_INPUT_DIGEST);
-    const manifest=JSON.parse(await readFile(resolve('.sba','manifest.json'),'utf8'));
+    const raw=await regularBytes(input,49152);
+    ensure(await hashBytes(raw)===env.SBA_INPUT_DIGEST);
+    const manifest=JSON.parse((await regularBytes(resolve('.sba','manifest.json'),65536)).toString('utf8'));
     const result=await executeApplication({manifest,request:JSON.parse(raw.toString('utf8')),adapter,environment:env,
       checkpoint:env.SBA_CHECKPOINT_DIR?(event,signal)=>mailbox(env.SBA_CHECKPOINT_DIR,event,signal):null});
     await writeFile(output+'.tmp',JSON.stringify(result),{flag:'wx',mode:0o600});

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp,writeFile,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { hashBytes } from '../src/sba/pipeline.mjs';
 import { executeApplication } from '../sdk/application.mjs';
 import { previewManifest,previewRequest } from './sba-preview-fixture.mjs';
 import { validateResult } from '../src/sba/contract.mjs';
@@ -44,6 +48,23 @@ test('resume requires exact owner, version inventory and ordered frontier, does 
   assert.equal((await run()).status,'unknown');assert.equal(seen.length,0);observed=versions;
   const result=await run();assert.equal(result.status,'succeeded');assert.equal(seen.length,1);
   assert.equal(seen[0][0],'second');assert.equal(result.diagnostics.stages[1].status,'skipped');
+});
+test('publisher receives the verified byte snapshot even if the artifact path changes',async t=>{
+  const dir=await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(),'sba-sdk-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'module-web'),bytes=Buffer.from('original'),h='1'.repeat(64);
+  const pipeline={lockDigest:h,argumentsDigest:h,toolchainDigest:h,architecture:'portable',
+    modules:[{id:'web',kind:'pages',version:'v1',compatibility:h,dependsOn:[]}]};
+  const executionPlan={buildKey:h,runId:6,observationDigest:null,skip:[],artifacts:[{id:'web',sha256:await hashBytes(bytes),size:bytes.length}]};
+  const received=[];
+  const deploy={validatePlan:async()=>{await writeFile(path,'replaced');return true;},probe:()=>versions,
+    publish:(_ctx,_m,data)=>received.push(data),verify:()=>({checks:['plan-applied','modules-verified'].map(id=>({id,passed:true}))})};
+  const run=()=>executeApplication({manifest:{...manifest,pipeline},request:{...request,executionPlan},environment:{SBA_BUILD_DIR:dir},
+    checkpoint:async()=>{},adapter:{deploy}});
+  await writeFile(path,bytes);
+  assert.equal((await run()).status,'succeeded');
+  assert.equal((await run()).diagnostics.category,'BUILD_FAILURE');
+  assert.deepEqual(received,[bytes]);
 });
 test('data-only pipeline excludes attested modules and serializes writes behind live revalidation',async()=>{
   const h='1'.repeat(64),pipeline={lockDigest:h,argumentsDigest:h,toolchainDigest:h,architecture:'portable',

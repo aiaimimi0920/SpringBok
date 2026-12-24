@@ -1,6 +1,7 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { lstat, realpath, open, mkdtemp, writeFile, rename } from 'node:fs/promises';
-import { constants, readFileSync, lstatSync, realpathSync } from 'node:fs';
+import { lstat, realpath, mkdtemp, writeFile, rename } from 'node:fs/promises';
+import { readFileSync, lstatSync, realpathSync } from 'node:fs';
+import { regularBytes } from './regular-file.mjs';
 import { devNull } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import { validateManifest, validateRequest, validateResult } from './contract.mjs';
@@ -15,25 +16,7 @@ const inside = (root, path) => {
 };
 
 async function regularFile(path, maxBytes) {
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  try {
-    // 以实际打开的描述符为基准，不把打开前的路径检查当作文件身份保证。
-    const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1 || info.size > maxBytes) reject();
-    const same = next => next.isFile() && next.dev === info.dev && next.ino === info.ino && next.nlink === 1 &&
-      next.size === info.size && next.mtimeMs === info.mtimeMs && next.ctimeMs === info.ctimeMs;
-    if (!same(await lstat(path))) reject();
-    // 使用同一文件描述符且最多读上限加一字节，增长文件也不能绕过大小限制。
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
-    if (length > maxBytes || !same(await file.stat()) || !same(await lstat(path))) reject();
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length));
-  } finally { await file.close(); }
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await regularBytes(path,maxBytes));
 }
 
 function runtimeEnvironment(source) {

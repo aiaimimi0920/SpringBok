@@ -1,5 +1,6 @@
 import { hashBytes } from '../../src/sba/pipeline.mjs';
 import { exactSba, requireSba, sbaDigest } from '../../cloud/sba-control.mjs';
+import { confirmation } from './confirmation.mjs';
 
 // Independently reviewed module ABI. Never take a target, ABI or credential from the caller.
 export const edge = Object.freeze({ id: 'edge-code', version: '1',
@@ -21,7 +22,7 @@ async function limited(response, max) {
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
-export async function observeEdge(config, token, transport = fetch) {
+export async function observeEdge(config, token, transport = fetch, release = null) {
   const {accountId, workerName, bucketName, inventoryDigest} = config;
   requireSba(hex(accountId,32) && hex(inventoryDigest,64) && typeof token === 'string' && token &&
     [workerName,bucketName].every(name => typeof name === 'string' && /^[a-z][a-z0-9-]{1,61}[a-z0-9]$/.test(name)));
@@ -48,6 +49,8 @@ export async function observeEdge(config, token, transport = fetch) {
   const sha256 = await hashBytes(singleModule(raw,boundary));
   const after=await settings();
   requireSba(before.sha===after.sha && before.version===after.version);
+  if (release) requireSba(after.sha===release.sourceSha && after.version===release.applicationVersion &&
+    sha256===config.approvedEdgeSha256);
   return { ...edge, sha256, verified:true };
 }
 
@@ -71,17 +74,33 @@ export async function modules(input, config, token, transport) {
   return [await observeEdge(config,token,transport)];
 }
 
-// This binding cannot inspect or transfer a business writer. Never infer an idle lock from Worker metadata.
+// Each slot is independently provisioned. No caller-selected binding, token or bucket.
+export function selectTarget(env, instanceId) {
+  const slots = ['', 'PRODUCTION_'].filter(prefix=>env[`EP_${prefix}TARGET`]).map(prefix=>({
+    config:JSON.parse(env[`EP_${prefix}TARGET`]), token:env[`EP_${prefix}WORKER_READ_TOKEN`],
+    bucket:env[`EP_${prefix}STORE`]
+  }));
+  for (const key of ['instanceId','environment','bucketName','workerName'])
+    requireSba(new Set(slots.map(s=>s.config[key])).size===slots.length);
+  const slot=slots.find(s=>s.config.instanceId===instanceId);
+  requireSba(slot && /^dc-[0-9a-f]{32}$/.test(instanceId));
+  return slot;
+}
+
 export default {
   async fetch(request, env) {
     try {
-      requireSba(request.method==='POST' && request.url==='https://engine.invalid/modules' &&
+      const action=['modules','inspect','transfer'].find(a=>request.url===`https://engine.invalid/${a}`);
+      requireSba(request.method==='POST' && action &&
         request.headers.get('content-type')==='application/json');
       const envelope = await request.json();
       exactSba(envelope,['nonce','binding','input']);
       const {nonce,binding,input}=envelope;
       requireSba(typeof nonce==='string' && /^[a-f0-9-]{36}$/.test(nonce) && binding===await sbaDigest(input));
-      const output=await modules(input,JSON.parse(env.EP_TARGET),env.EP_WORKER_READ_TOKEN);
+      const id=action==='modules'?input.instanceId:action==='inspect'?input.parent.instanceId:input.context.instanceId;
+      const {config,token,bucket}=selectTarget(env,id);
+      const output=action==='modules'?await modules(input,config,token):
+        await confirmation(action,input,config,bucket,release=>observeEdge(config,token,fetch,release));
       return Response.json({nonce,binding,output});
     } catch { return new Response(null,{status:403}); }
   }

@@ -167,7 +167,9 @@ export async function connectedMachineRouter(request,env,readBody){
       if(artifact){
         const row=job.request.executionPlan?.artifacts.find(m=>m.id===input.artifact);
         requireSba(row && !job.request.executionPlan.skip.includes(row.id));
-        const bytes=await loadArtifact(env.SBA_BUILDS,buildIdentity(record.plan.application),row.id);
+        let bytes;
+        try { bytes=await loadArtifact(env.SBA_BUILDS,buildIdentity(record.plan.application),row.id); }
+        finally { await stub.artifactObservation(input.taskId,input.requestDigest,identity.runId,row.id,!!bytes); }
         return new Response(bytes,{headers:{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff'}});
       }
       phase='secrets';

@@ -7,6 +7,8 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { applicationEnvironment, inspectCheckout, executeCheckout, readExecutionResult, invokePowerShell } from '../src/sba/runner.mjs';
+import { LINUX_RUNTIME } from '../src/sba/runtime.mjs';
+import { previewManifest } from './sba-preview-fixture.mjs';
 
 const manifest = {
   schemaVersion: 2, id: 'sample-app', name: 'Sample app', version: '1.0.0', entrypoint: 'springbok.ps1',
@@ -41,6 +43,30 @@ async function fixture(t, app = manifest) {
   git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture']);
   return { base, root, git, input: { ...request, schemaVersion: app.schemaVersion, sourceSha: git(['rev-parse', 'HEAD']) } };
 }
+
+test('v3 SDK native child binds request and waits for durable intent before publication', {skip:!['linux','win32'].includes(process.platform) || !process.versions.node.startsWith('22.')},async t=>{
+  const app={...previewManifest(),version:manifest.version,entrypoint:'entry.mjs',secrets:['DEPLOY_TOKEN'],
+    runtime:process.platform==='linux'?LINUX_RUNTIME:manifest.runtime};
+  const f=await fixture(t,app);
+  await writeFile(join(f.root,'.sba','entry.mjs'),`
+    import {writeFile} from 'node:fs/promises';
+    import {join} from 'node:path';
+    const {runApplication}=await import(process.env.SBA_SDK);
+    await runApplication({deploy:{steps:[{id:'publish',probe:()=>[{key:'target-0',versionDigest:'d'.repeat(64)}],
+      run:async ctx=>{
+        if(ctx.secret('DEPLOY_TOKEN')!=='test' || process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)throw Error();
+        await writeFile(join(process.env.RUNNER_TEMP,'published'),ctx.operationId);
+      }}],verify:()=>({checks:[{id:'ready',passed:true}]})}});
+  `);
+  f.git(['add','.']);f.git(['-c','commit.gpgsign=false','commit','-m','test SDK']);
+  const events=[];
+  const run=await executeCheckout({checkout:f.root,request:{...f.input,sourceSha:f.git(['rev-parse','HEAD'])},tempRoot:f.base,
+    environment:{...process.env,DEPLOY_TOKEN:'test',ACTIONS_ID_TOKEN_REQUEST_TOKEN:'forbidden'},
+    checkpoint:async event=>{events.push(event);return {sequence:event.sequence};}});
+  assert.equal(run.result.status,'succeeded',JSON.stringify(run.result));
+  assert.match(await readFile(join(run.directory,'published'),'utf8'),/^[0-9a-f]{64}$/);
+  assert.deepEqual(events.map(e=>e.effects),['POSSIBLE','COMMITTED']);
+});
 
 test('v3 times legacy entrypoints and reports uncertain execution without inferring stages', async t => {
   const f = await fixture(t, { ...manifest, schemaVersion: 3, actions: { ...manifest.actions,

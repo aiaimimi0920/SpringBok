@@ -103,6 +103,11 @@ export class SbaDeployment extends DurableObject {
             this.ctx.storage.sql.exec('INSERT INTO sba_deployment VALUES(1,?)', JSON.stringify(value));
             initialized = true;
           } else this.ctx.storage.sql.exec('UPDATE sba_deployment SET state=? WHERE id=1', JSON.stringify(value));
+          if(value.result && value.request.taskId.startsWith('dc-')) {
+            const sql=this.ctx.storage.sql;
+            sql.exec('CREATE TABLE IF NOT EXISTS receipt_time (digest TEXT PRIMARY KEY, received INTEGER NOT NULL)');
+            sql.exec('INSERT OR IGNORE INTO receipt_time VALUES(?,?)',value.requestDigest,Date.now());
+          }
         });
         job = value;
       };

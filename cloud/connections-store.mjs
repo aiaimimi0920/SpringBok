@@ -257,16 +257,17 @@ export class ConnectionVault extends DurableObject {
       return record;
     });
   }
-  deploymentSummaries(owner) {
+  deploymentSummaries(owner, recentOnly=false) {
     return this.ctx.storage.transactionSync(() => {
       this.deploymentGuard(owner);
       const rows = this.ctx.storage.sql.exec(
-        "SELECT task, json_extract(record,'$.taskId','$.createdAt') AS summary FROM connection_deployments ORDER BY rowid DESC");
-      return Array.from(rows, ({ task, summary }) => {
+        "SELECT task, json_extract(record,'$.taskId','$.createdAt') AS summary FROM connection_deployments ORDER BY rowid DESC LIMIT ?",recentOnly?32:-1);
+      const tasks=Array.from(rows, ({ task, summary }) => {
         const [taskId, createdAt] = JSON.parse(summary);
         requireSba(connectedTaskId(task) === taskId && Number.isSafeInteger(createdAt) && createdAt > 0);
         return { taskId, createdAt };
       });
+      return recentOnly?{tasks,available:this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM connection_deployments').one().n}:tasks;
     });
   }
   activeServiceHead(owner, taskId) {

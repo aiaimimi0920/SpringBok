@@ -6,6 +6,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import { validateManifest, validateRequest, validateResult } from './contract.mjs';
 import { WINDOWS_RUNTIME, runtimeProfile } from './runtime.mjs';
 import { checkpointMailbox } from './checkpoint-mailbox.mjs';
+import { hashBytes } from './pipeline.mjs';
 
 const reject = () => { throw new Error('SBA_RUNNER_PREFLIGHT_FAILED'); };
 const inside = (root, path) => {
@@ -213,7 +214,12 @@ export async function executeCheckout({ checkout, request, tempRoot, environment
     if (!inside(temporary,root) || inside(checked.root,root)) reject();
     childEnvironment.SBA_BUILD_DIR=root;
   }
-  await writeFile(requestPath, JSON.stringify(checked.input), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  const serialized=JSON.stringify(checked.input);
+  if(checked.input.schemaVersion===3 && checked.manifest.entrypoint.endsWith('.mjs')) {
+    childEnvironment.SBA_SDK=new URL('../../sdk/application.mjs',import.meta.url).href;
+    childEnvironment.SBA_INPUT_DIGEST=await hashBytes(new TextEncoder().encode(serialized));
+  }
+  await writeFile(requestPath, serialized, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   const enabled = checked.input.schemaVersion === 3 && checked.input.action !== 'verify' && typeof checkpoint === 'function';
   const mailbox = enabled ? await mkdtemp(join(directory, 'checkpoints-')) : null;
   const stop = enabled ? checkpointMailbox(mailbox, regularFile, checkpoint) : null;

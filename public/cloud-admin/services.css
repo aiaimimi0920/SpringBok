@@ -71,3 +71,9 @@
   #service-submit, #service-back { padding: 8px; font-size: 12px; }
   .service-topbar { right: 10px; }
 }
+#service-performance { margin-block: 10px; font-size: 13px; overflow-wrap: anywhere; }
+#service-performance summary { padding: 8px 0; }
+#service-performance article { padding: 12px 0; border-top: 1px solid var(--neuro-line); }
+#service-performance .measurements { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); gap: 12px; }
+#service-performance dt { color: var(--neuro-text-muted); }
+#service-performance dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }

@@ -36,6 +36,13 @@ try{
   await timeline.getByText('成功 · 无写入 · 123 ms',{exact:true}).waitFor();
   await timeline.getByText('需核对现场',{exact:true}).waitFor();
   await page.setViewportSize({width:320,height:844});
+  const performance=page.locator('#service-performance');
+  await performance.getByText('部署性能',{exact:true}).press('Enter');
+  await performance.getByText('ADMIN_PUBLISH_FAILED',{exact:true}).waitFor();
+  await performance.getByText('阶段平均耗时',{exact:true}).press('Enter');
+  await performance.getByText('123 ms · 1 次',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await performance.getByText('部署性能',{exact:true}).press('Enter');
   await page.getByRole('button',{name:'恢复核对'}).press('Enter');
   await page.getByRole('button',{name:'恢复部分写入',exact:true}).press('Enter');
   await page.getByRole('button',{name:'确认恢复部分写入'}).waitFor();

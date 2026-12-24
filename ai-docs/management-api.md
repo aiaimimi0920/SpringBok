@@ -81,6 +81,7 @@ if (services.length) {
 | /deployments/restart-plan、/deployments/restart-submit | `{taskId}` 核实未领许可且首次 run 终态失败；去掉 `instance`，比 resume 多回传 `runId`。管理授权也可处理符合条件的预览、清理预览、修复；最多三次重派 |
 | /deployments/import-preview、/deployments/import-submit | `{github, repository, sourceSha, cloudflare, components}`，components 将点分的目标路径映射到 Worker 名；核对后原样回传候选响应，不把声明版本当作已部署版本 |
 | /deployments/observe-plan、/deployments/observe-submit | `{instanceId, previousTaskId}`，独立验证通过后登记现场观察，不改原未知回执；回传 `operationId, plan, expiresAt, confirmation` |
+| /deployments/performance | `{}` 只读，仅管理权限，按当前 owner 最近 32 条任务索引汇总。返回 `scanned`、`available`、`included`、`unavailable` 和 `projects`，见[统计口径](lifecycle.md)。 |
 | /deployments/preflight | `{github,repository,sourceSha}` 仅管理员、显式启用后按受保护标签调度或读取精确构建，返回 passed、pending、dispatched、failed 或 unconfirmed。见[预检约束](validation.md)。 |
 | /deployments/inspect | `{instanceId, previousTaskId}` 核对已停止的原执行器及业务资源。见[阶段恢复](lifecycle.md)。`plan` 输入 `{action:"recover",instanceId,previousTaskId,mode,evidenceDigest}`，重新审阅后按原 `submit` 提交；不向部署 key 或受限自动化授权。 |
 | /deployments/retire-plan、/deployments/retire-submit | 同上四个确认字段，计划输入 `{instanceId, previousTaskId}`；退役不是云删除 |

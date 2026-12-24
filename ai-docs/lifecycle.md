@@ -13,7 +13,8 @@
 | environment | 小写字母开头的 2–63 字符标识，可包含数字与连字符 |
 | configuration | 公开配置对象；合同 JSON 字符数上限 32768，部署配置还检查 UTF-8 编码上限 |
 | previous | deploy 为 null；其他动作包含 sourceSha、applicationVersion |
-| context | 仅 preview、destroy-preview、repair 需要；字段按动作严格限制 |
+| context | 仅 preview、destroy-preview、repair、recover 需要；字段按动作严格限制 |
+| executionPlan | 声明 pipeline 的 deploy、update 必填，其余禁止。含 buildKey、runId、artifacts、skip、observationDigest，见[构建与差异部署](validation.md) |
 
 update、preview、repair 必须比 previous 版本更高且 SHA 不同。verify、destroy-preview 必须使用所选部署同版本同 SHA。
 
@@ -80,6 +81,35 @@ Success 均不足以恢复。平台追加持久 `receiptRecovery` 观察，保�
 绑定，确认后在原任务旁追加 `observation`，保留关联目标、核对时刻和 Worker 版本 ID。
 目标 SHA 来自原请求，不是 Cloudflare 对活跃制品源码的证明。登记为一次观察，不是实时状态、
 历史数据保全或应用成功回执；不重发任何执行任务、不释放原占用、不开放下一次更新。
+
+### v3 应用 SDK（Node 22）
+
+固定执行器为 `.mjs` 入口提供 `SBA_SDK`（本地模块 URL）与 `SBA_INPUT_DIGEST`（私有请求文件摘要）。无需下载 npm 包。使用 SDK 的应用必须先切换到配套执行器；未采用 SDK 的入口仍可直接读写协议文件。以下为 `deploy` 适配器片段，业务模块由应用实现，必须实查而非固定返回成功：
+
+```js
+import { inspectVersions, publish, checkService } from './business.mjs';
+const { runApplication } = await import(process.env.SBA_SDK);
+await runApplication({
+  deploy: {
+    steps: [{ id: 'publish', probe: inspectVersions, run: publish }],
+    verify: async ctx => ({ checks: [{ id: 'service-ready', passed: await checkService(ctx) }] })
+  }
+});
+```
+
+- 为每个动作实现同名对象，`recover` 改用 `recovery[mode]`。SDK 核对输入、控制时间预算、记录阶段并原子输出结果。`ctx` 提供 `request`、`signal`、`remainingMs()`、`secret(name)`；秘密限动作白名单，修复仅开放所选描述的子集。应转发取消信号，并给结果留出时间。SDK 不提供 OIDC 或部署许可。
+- `steps` 最多 28 个，标识不重复且不以 `sdk-` 开头。纯读用 `readOnly: true`；写步骤必须用只读 `probe(ctx)` 在写前、写后实测同一组有序资源，返回下节 `resources` 数组。`verify` 动作禁止写。写入前必须收到持久确认；写入抛错、完成确认丢失或超时不会自动重试。步骤另有 `ctx.operationId`，按仓库、任务、提交和步骤派生，retry/resume 使用父任务标识；业务必须自行实现幂等与条件写。
+- `verify(ctx)` 必须返回真实 `{checks, lifecycle?}`，遵循各动作的成功合同。缺失适配器、空检查或检查未通过不能结算成功。离线单测可直接导入 `sdk/application.mjs` 的 `executeApplication({manifest,request,environment,checkpoint,adapter})`，其中 `checkpoint(event,signal)` 只能在确认已持久化后 resolve，失败须抛错；测试替身不等于平台验收。
+- 有 `executionPlan` 时，不使用普通 `steps`。可选 `prepare({module,artifact,prior,signal,request})` 仅纯读，按依赖最多三路，`prior` 为此前批次的结果 Map，`artifact` 是已验摘要的本地文件路径（data 为 null）。`validatePlan(ctx)` 须重新核对现场并返回 true；随后串行执行 `before` 步骤、未跳过模块的 `probe(ctx,module)` 与 `publish(ctx,module,prepared)`、`after` 步骤及验证。省略 prepare 时传文件路径或 null。写入仍须在业务锁内校验前置条件。
+- 恢复先调用 `reconcile(ctx)`，其 `{writer,versions}` 必须是实查的新任务持锁人和与计划完全一致的有序资源版本。retry/resume 的步骤必须匹配已完成前缀和断点；SDK 跳过前缀。recover/rollback 要单独实现补偿或回退，不会自动倒放步骤。
+
+### 计时与跨项目统计
+
+v3 固定执行器在回执 `diagnostics.runner` 写入 `checkoutMs` 和 `artifactsMs`（0–3600000 毫秒整数，无制品目录时后者为 null），不与应用 `durationMs` 混算。管理站按需读取[管理 API](management-api.md)的 performance；`scanned/available` 是本次扫描量与索引总量，`unavailable` 是读取出错数，`included` 只计有任务状态的正式 deploy、update、repair、recover，不含预览或独立验证。按仓库与应用分组，缺样本不补零。
+
+- `measured`、`p50`、`p95`：有计时的部署与更新，从提交至控制面首次收存认证回执，含失败；迟到回执用核对时间。百分位取向上取整的有序样本。`stages` 按实际非跳过阶段及 Runner 分项给出次数与平均毫秒。
+- `firstSuccess/first`：已结算或未确认的 deploy 中，未重启且成功的比例。`hits/lookups`：原 run 各模块首次获准读取时，制品身份及内容校验通过数与实际请求数，不计计划跳过。`retries` 仅计已领证的 retry。
+- `recovered`、`recoveryMs` 是成功且有计时的 repair/recover 次数及平均任务耗时，不是完整事故恢复时间。`lastFailure` 是窗口内最近失败或未确认任务的安全错误码、分类或状态。统计不改变任务状态、触发核对或授权写入。
 
 ### v3 连接部署：可选的持久检查点
 

@@ -152,6 +152,9 @@ test('deployment API rejects queries, cookies, foreign origins and browser fetch
 test('deployment API allows only exact deployment routes and cannot mutate connections or resources', async t => {
   const { f, call, session, state } = await apiFixture(t), auth = await session();
   const beforeConnections = (await call('/api/v1/connections')).text, beforeResources = (await call('/api/v1/resources')).text;
+  for (const [route, body] of [['plan', { action: 'supersede' }], ['submit', { draft: { action: 'supersede' } }]]) {
+    assert.equal((await call('/api/v1/deployments/' + route, { body, headers: { 'x-csrf-token': auth.csrf } })).status, 403);
+  }
   for (const path of ['/api/v1', '/api/v1/', '/api/v1/state', '/api/v1/sba/session', '/api/v1/sba/state', '/api/v1/servers',
     '/api/v1/enrollments', '/api/v1/nodes/test/heartbeat', '/api/v1/deployments/state', '/api/v1/connections/extra', '/api/v1/resources/extra',
     '/api/v1/deployments/services/extra', '/api/v1/deployments/plan/extra']) assert.equal((await call(path)).status, 403, path);

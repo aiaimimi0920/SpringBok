@@ -71,6 +71,7 @@ export async function recoveryDraft(vault,owner,input) {
   const operation = { action:'recover', instanceId, previousTaskId, previousResultDigest:report.evidence.resultDigest,
     previous:{ sourceSha:job.request.sourceSha, applicationVersion:job.request.applicationVersion }, context:{ mode, ...report.evidence } };
   const plan = { ...base, application, policy, operation, digest:null };
+  delete plan.supersedes;
   if (plan.credentials) plan.credentials = Object.fromEntries(Object.entries(plan.credentials).map(([k,v]) => [k,v.startsWith('bootstrap:')?'bootstrap-disabled':v]));
   sbaRequest(policy,'dc-'+'0'.repeat(32),application.manifest,operation);
   return { ...plan, digest:await sbaDigest(plan) };

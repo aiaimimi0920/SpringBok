@@ -3,11 +3,124 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { connectedFixture } from './connected-fixture.mjs';
 import { declaration } from './deployment-fixture.mjs';
-import { previewFixture } from './preview-fixture.mjs';
+import { previewFixture, blockedUpdate } from './preview-fixture.mjs';
 import { updatedSha } from './service-fixture.mjs';
 import { mockPreflight, preflightBindings } from './preflight-fixture.mjs';
 
 const account = 'a'.repeat(32), task = () => 'dc-' + randomUUID().replaceAll('-', '');
+
+test('supersede skips an unclaimed update, keeps its audit trail and fences late execution across restart', async () => {
+  const f = await previewFixture();
+  try {
+    const { update, draft, state } = await blockedUpdate(f);
+    const { instance, ...resume } = (await f.service('resume-plan', { taskId: update.taskId })).json();
+    assert.equal(instance.application.version, '2.0.0');
+    assert.equal((await state()).canSupersede, true);
+    assert.equal((await f.service('plan', { ...draft, sourceSha: updatedSha })).status, 409);
+    f.state.finalVersion = '3.0.0';
+    assert.equal((await f.service('plan', { ...draft, instanceId: task() })).status, 409);
+    assert.equal((await f.service('plan', { ...draft, values: {} })).status, 409);
+    const response = await f.service('plan', draft);
+    assert.equal(response.status, 200, response.text);
+    const target = response.json(), stale = (await f.service('plan', draft)).json();
+    assert.equal(target.plan.supersedes.taskId, update.taskId);
+    assert.equal(target.plan.operation.previousTaskId, draft.instanceId);
+    assert.equal(target.plan.operation.previous.applicationVersion, '1.0.0');
+    const forged = structuredClone(target); forged.plan.supersedes.taskId = task();
+    assert.equal((await f.submit(forged)).status, 409);
+    assert.equal((await state()).canResume, true);
+    const accepted = await f.submit(target);
+    assert.equal(accepted.status, 200, accepted.text);
+    assert.equal((await f.submit(stale)).status, 409);
+    assert.equal((await f.submit(target)).status, 200);
+    assert.equal(f.state.request.taskId, target.taskId);
+    assert.equal(f.state.request.sourceSha, draft.sourceSha);
+    assert.equal(f.state.dispatches, 2);
+    assert.equal(f.state.created.length, 1);
+    f.complete(await (await f.machine()).json());
+    const result = await state();
+    assert.equal(result.job.status, 'succeeded');
+    assert.equal(result.instance.application.version, '3.0.0');
+    assert.equal(result.history[1].supersededBy, target.taskId);
+    assert.equal(result.history[0].supersedes, update.taskId);
+    await f.f.restart();
+    assert.equal((await f.submit(update)).json().status, 'superseded');
+    assert.equal((await f.service('resume-submit', resume)).status, 409);
+    assert.equal((await f.service('resume-plan', { taskId: update.taskId })).status, 409);
+    const ns = await f.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+    const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
+    await assert.rejects(locks.claim(f.auth.ownerId, update.taskId, account, 'other/repo/late', [], update.plan.digest));
+    await locks.claim(f.auth.ownerId, task(), account, 'other/repo/late', [], update.plan.digest);
+    assert.equal(f.state.dispatches, 2);
+  } finally { await f.f.close(); }
+});
+
+test('an account claim won after planning blocks supersession even without an initialized job', async () => {
+  const f = await previewFixture();
+  try {
+    const { update, draft, state } = await blockedUpdate(f);
+    f.state.finalVersion = '3.0.0';
+    const target = (await f.service('plan', draft)).json();
+    assert.ok(target.plan);
+    const ns = await f.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+    const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
+    await locks.claim(f.auth.ownerId, update.taskId, account, 'other/repo/winner', [], update.plan.digest);
+    await locks.release(update.taskId);
+    assert.equal((await f.submit(target)).status, 409);
+    assert.equal((await f.service('plan', draft)).status, 409);
+    assert.equal((await state()).taskId, update.taskId);
+    assert.equal(f.state.dispatches, 1);
+  } finally { await f.f.close(); }
+});
+
+test('an interrupted replacement can resume the final reservation, never the skipped task', async () => {
+  const f = await previewFixture();
+  try {
+    const { draft, update, state } = await blockedUpdate(f);
+    f.state.finalVersion = '3.0.0';
+    const target = (await f.service('plan', draft)).json();
+    const vault = () => f.f.mf.getDurableObjectNamespace('CONNECTIONS').then(ns => ns.get(ns.idFromName('connections/v1/' + f.auth.ownerId)));
+    const ns = await f.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+    const locks = ns.get(ns.idFromName('deployment-account/v1/' + account)), blocker = task();
+    await locks.claim(f.auth.ownerId, blocker, account, 'other/repo/reblock', [], 'd'.repeat(64));
+    await assert.rejects((await vault()).reserveDeployment(f.auth.ownerId, target.taskId, target.plan));
+    assert.equal((await state()).superseding, true);
+    assert.equal((await state()).canResume, false);
+    await locks.release(blocker);
+    await f.f.restart();
+    const retry = (await f.service('plan', draft)).json();
+    await (await vault()).reserveDeployment(f.auth.ownerId, retry.taskId, retry.plan);
+    await f.f.restart();
+    assert.equal((await f.service('resume-plan', { taskId: update.taskId })).status, 409);
+    const confirmation = await f.service('resume-plan', { taskId: retry.taskId });
+    assert.equal(confirmation.status, 200, confirmation.text);
+    const { instance, ...body } = confirmation.json();
+    assert.equal(instance.application.version, '3.0.0');
+    assert.equal((await f.service('resume-submit', body)).status, 200);
+    assert.equal(f.state.request.taskId, retry.taskId);
+    assert.equal(f.state.dispatches, 2);
+  } finally { await f.f.close(); }
+});
+
+test('competing resume and supersede confirmations elect one dispatch; unknown is never supersedable', async () => {
+  const f = await previewFixture();
+  try {
+    const { draft, update, state } = await blockedUpdate(f);
+    const { instance, ...resume } = (await f.service('resume-plan', { taskId: update.taskId })).json();
+    assert.equal(instance.application.version, '2.0.0');
+    f.state.finalVersion = '3.0.0';
+    const target = (await f.service('plan', draft)).json();
+    const outcomes = await Promise.all([f.submit(target), f.service('resume-submit', resume)]);
+    assert.deepEqual(outcomes.map(r => r.status).sort(), [200, 409]);
+    const winner = f.state.request.taskId;
+    assert.equal(winner, outcomes[0].status === 200 ? target.taskId : update.taskId);
+    f.complete(await (await f.machine()).json(), 'unknown');
+    assert.equal((await state()).job.status, 'unknown');
+    assert.equal((await f.service('plan', { ...draft, previousTaskId: winner })).status, 409);
+    assert.equal(f.state.dispatches, 2);
+  } finally { await f.f.close(); }
+});
+
 async function fixture() {
   const value = await connectedFixture(), { state, input, f, auth } = value, provider = state.provider;
   state.resources = null; state.creates = 0;

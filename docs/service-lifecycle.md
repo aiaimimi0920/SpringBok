@@ -36,10 +36,12 @@
 
 前任务必须有核验回执且为 `succeeded` 或 `deployed-unverified`。后者仍显示“已部署，
 待验证”，不能改成业务成功。进行中、失败、unknown、准备未确认都不能发起下一次
-更新。服务行保留最近确认版本，并另显示更新目标版本与结果；失败不能抹掉前版本。
+普通更新。服务行保留最近确认版本，并另显示更新目标版本与结果；失败不能抹掉前版本。
 Vault 在同一事务中比较实例最新 task；账户锁在同一事务中比较前 claim、owner、
 原始资源键与[执行名额](storage-architecture.md)。保留所有旧 claim；结果未知不释放锁。重复提交同一 task
 只读取已有状态；许可/source/receipt 仍走既有 OIDC、digest 和一次性执行链。
+
+例外是[替换未启动的升级](../ai-docs/management-api.md)：确认绑定旧 task、旧摘要、成功父任务和最终 SHA。Vault 先持久化 `superseding` 与原任务恢复互斥；账号对象按旧 task 写入不含顶层 `instanceId` 的阻止记录，不占名额、不进入实例 claim 链、不能覆盖真实 claim。若此时中断，重新核对同一实例头再申请替换，不回退到原任务。最后 Vault 在同一事务内标记旧任务 `supersededBy` 并登记新任务；新任务未初始化时，恢复摘要包含 `supersedes`，查找有效父任务时跳过已替换记录。历史查询保留全部记录。
 
 ## 自动资源准备
 

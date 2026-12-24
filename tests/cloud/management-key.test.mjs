@@ -4,6 +4,7 @@ import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { adminFixture, origin as adminOrigin, issuer } from './admin-fixture.mjs';
 import { serviceFixture } from './service-fixture.mjs';
+import { previewFixture, blockedUpdate } from './preview-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
 import { deletionProvider } from './service-deletion-fixture.mjs';
 import { joinChallengeDigest } from '../../cloud/enrollment-contract.mjs';
@@ -59,6 +60,22 @@ test('shared API guides cover deployment operations advertised by the management
   const extra = management.split('\n').filter(line => line.startsWith('| /deployments/'))
     .flatMap(line => line.split('|')[1].trim().split('、'));
   assert.deepEqual(new Set([...shared, ...extra]), new Set(routes.POST.filter(route => route.startsWith('/deployments/'))));
+});
+
+test('management grant can review and replace an unstarted update without a new instance', async t => {
+  const f = await fixture(t, previewFixture);
+  const { draft, update } = await blockedUpdate(f);
+  f.state.finalVersion = '3.0.0';
+  await f.getSession();
+  const { executionEnabled, ...body } = await f.ok('/deployments/plan', draft);
+  assert.equal(executionEnabled, true);
+  assert.equal(body.plan.supersedes.taskId, update.taskId);
+  assert.equal(body.plan.operation.previousTaskId, draft.instanceId);
+  await f.ok('/deployments/submit', body);
+  const old = await f.ok('/deployments/state', { taskId: update.taskId });
+  assert.equal(old.status, 'superseded');
+  assert.equal(old.supersededBy, body.taskId);
+  assert.equal(f.state.dispatches, 2);
 });
 
 test('management grants are explicit, independently revocable and cannot share browser, runner or deployment identities', async t => {

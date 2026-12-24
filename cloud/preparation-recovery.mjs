@@ -20,9 +20,9 @@ export function recoverableFirstPreparation(record) {
     !Object.values(plan.credentials ?? {}).some(value => value.startsWith('bootstrap:'));
 }
 
-export function recoverableUpdatePreparation(record) {
+export function pendingUpdate(record) {
   const service = record?.service;
-  return !record?.preparation && !record?.recovery && service?.action === 'update' && !service.previewOf &&
+  return !record?.preparation && !record?.recovery && !record?.supersededBy && service?.action === 'update' && !service.previewOf &&
     typeof service.id === 'string' && typeof service.parentTaskId === 'string' &&
     service.id !== record.taskId && service.parentTaskId !== record.taskId &&
     typeof record.accountId === 'string' && /^[a-f0-9]{32}$/.test(record.accountId) &&
@@ -30,6 +30,7 @@ export function recoverableUpdatePreparation(record) {
     !Object.values(record.credentials ?? {}).some(value => value.startsWith('bootstrap:'));
 }
 
+export const recoverableUpdatePreparation = record => pendingUpdate(record) && !record.superseding;
 export const recoverablePreparation = record => recoverableFirstPreparation(record) || recoverableUpdatePreparation(record);
 
 function resolveReservedApplicationSecrets(vault, record, application, priorPlan) {
@@ -64,7 +65,7 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
     return parsed;
   });
   if (recoverableFirstPreparation(record)) return { record, plan: record.preparation.intent };
-  const entries = serviceEntries(vault.deploymentIndex(owner), record.service.id);
+  const entries = serviceEntries(vault.deploymentIndex(owner), record.service.id).filter(row => !row.supersededBy);
   requireSba(entries[0]?.taskId === taskId && entries[1]?.taskId === record.service.parentTaskId);
   const github = vault.activeConnection(record.connections.github.id, record.connections.github.revision);
   requireSba(github.row.provider === 'github');
@@ -103,7 +104,8 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
     for (const ref of Object.values(record.connections)) vault.activeConnection(ref.id, ref.revision);
     return resolveReservedApplicationSecrets(vault, record, application, old);
   });
-  const basePlan = { application, policy, connections, resources, configuration,
+  const replacement = record.supersedes ? { supersedes: record.supersedes } : {};
+  const basePlan = { application, policy, connections, resources, configuration, ...replacement,
     ...(automatic ? { accounts: structuredClone(record.service.accounts), credentials: structuredClone(record.credentials) } : {}),
     ...(applicationSecrets ? { applicationSecrets } : {}), operation };
   if(record.domainMigration){
@@ -112,7 +114,7 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
     requireSba(canonicalSba(operation.domainMigration)===canonicalSba(record.domainMigration.edges));
     await accountStub(vault.env,record.accountId).checkDomainAvailability(owner,instance,operation.domainMigration.map(e=>e.to));
   }
-  const digest = await sbaDigest({ application, policy, connections: basePlan.connections, resources,
+  const digest = await sbaDigest({ application, policy, connections: basePlan.connections, resources, ...replacement,
     ...(automatic ? { accounts: basePlan.accounts, credentials: basePlan.credentials } : {}),
     ...(basePlan.applicationSecrets ? { applicationSecrets: basePlan.applicationSecrets } : {}), operation });
   requireSba(digest === record.digest);
@@ -133,7 +135,7 @@ export function beginPreparationRecovery(vault, owner, taskId, digest, recoveryI
       record.preparation.phase = 'resuming';
       record.preparation.recovery = { id: recoveryId, startedAt: Date.now() };
     } else {
-      const entries = serviceEntries(sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r => JSON.parse(r.record)), record.service.id);
+      const entries = serviceEntries(sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r => JSON.parse(r.record)), record.service.id).filter(row => !row.supersededBy);
       requireSba(entries[0]?.taskId === taskId && entries[1]?.taskId === record.service.parentTaskId);
       record.recovery = { id: recoveryId, startedAt: Date.now() };
     }

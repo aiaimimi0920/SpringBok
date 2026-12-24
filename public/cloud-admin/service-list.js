@@ -1,7 +1,7 @@
 import { boundResources, confirmedVersion, resourceCountText, resourceMetrics, statusText, statusTone } from './service-model.mjs';
 import { resourceLabels } from './resource-model.mjs';
 import { importedDetails } from './service-import.js';
-import { resumePreparation, restartLabel } from './preparation-recovery.js';
+import { resumePreparation, restartLabel, supersedeUpdate } from './preparation-recovery.js';
 import { retireService } from './service-retirement.js';
 import { observeService } from './service-observation.js';
 import { inspectRecovery } from './service-recovery.js';
@@ -137,6 +137,14 @@ export function createServiceList(page) {
             } }
           }); actions.append(check);
         }
+        if (state?.canSupersede && status === 'preparation-unconfirmed') {
+          const replace = focusKey(element('button', '替换升级'), id + '/supersede'); replace.type = 'button'; replace.disabled = !page.session;
+          replace.addEventListener('click', () => {
+            const version = page.generation; replace.disabled = true;
+            supersedeUpdate(state, replace, { element, request, refresh: refreshInstances, notice,
+              current: () => current(version) && !!page.session && states.get(id)?.taskId === state.taskId && states.get(id)?.canSupersede });
+          }); actions.append(replace);
+        }
         if (state?.canResume || state?.canRestart) {
           const resume = focusKey(element('button', state.canRestart ? restartLabel(state) : '继续部署'), id + '/resume'); resume.type = 'button'; resume.disabled = !page.session;
           resume.addEventListener('click', () => { const version = page.generation; resume.disabled = true; void resumePreparation(state, resume, { request, refresh: refreshInstances, notice, current: () => current(version) && !!page.session }, !!state.canRestart); }); actions.append(resume);
@@ -210,6 +218,7 @@ export function createServiceList(page) {
         for (const item of state?.history ?? []) {
           const itemRow = element('div', undefined, 'service-history-row');
           const button = focusKey(element('button', `${({ update: '升级', repair: '修复', preview: '预升级测试', 'destroy-preview': '删除测试环境' })[item.action] ?? '部署'} · ${item.application ? 'v' + item.application.version : item.taskId} · ${new Date(item.createdAt).toLocaleString()}`), id + '/task/' + item.taskId); button.type = 'button';
+          if (item.supersededBy) button.append(' · 已替换');
           const output = element('pre'), cached = historyRecords.get(item.taskId); output.dataset.scrollKey = id + '/history-pre/' + item.taskId; if (cached) output.textContent = JSON.stringify(cached.job ?? cached, null, 2);
           button.addEventListener('click', async () => {
             if (historyRecords.has(item.taskId)) { historyRecords.delete(item.taskId); renderInstances(); return; }
@@ -277,7 +286,7 @@ export function createServiceList(page) {
           const state = await request(api + 'service-state', { instanceId: id, reconcile: true });
           if (!current(version)) return; states.set(id, state); renderInstances();
           if (state.status !== 'deleted') await loadUsage(state.instance, version);
-        } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, canVerify: false, canRetire: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
+        } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canSupersede: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, canVerify: false, canRetire: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
       });
     } catch (error) { if (current(version)) notice(error.message, 'error'); }
     finally {

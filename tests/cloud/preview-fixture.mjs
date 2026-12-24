@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
-import { serviceFixture } from './service-fixture.mjs';
+import { createHash, randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { serviceFixture, updatedSha } from './service-fixture.mjs';
 
 export function configurePreviewFixture(fixture) {
   const { state, input, receipt } = fixture, previous = state.provider, base = structuredClone(state.declaration);
@@ -31,3 +32,21 @@ export function configurePreviewFixture(fixture) {
   return { ...fixture, complete };
 }
 export async function previewFixture(overrides = {}) { return configurePreviewFixture(await serviceFixture(overrides)); }
+
+export async function blockedUpdate(f) {
+  const first = (await f.service('plan', f.input)).json();
+  assert.equal((await f.submit(first)).status, 200);
+  f.complete(await (await f.machine()).json());
+  const instanceId = first.taskId, state = async () => (await f.service('service-state', { instanceId, reconcile: true })).json();
+  assert.equal((await state()).canUpdate, true);
+  const ns = await f.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+  const account = 'a'.repeat(32), blocker = 'dc-' + randomUUID().replaceAll('-', '');
+  const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
+  const owner = (await f.f.call('/api/admin/state', { token: f.session.token })).json().ownerId;
+  await locks.claim(owner, blocker, account, 'other/repo/concurrent', [], 'd'.repeat(64));
+  const update = (await f.service('plan', { ...f.input, sourceSha: updatedSha, instance: { id: instanceId, previousTaskId: instanceId } })).json();
+  assert.equal((await f.submit(update)).json().error, 'account-lane-busy');
+  await locks.release(blocker);
+  const draft = { action: 'supersede', instanceId, previousTaskId: update.taskId, sourceSha: '9'.repeat(40) };
+  return { update, draft, state };
+}

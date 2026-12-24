@@ -62,7 +62,8 @@ def ensure_image(target, platform):
     need(isinstance(refs, list) and image_matches(target, refs))
 
 def image_metadata(target):
-    fmt = '[{{json .Id}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json .Config.Labels}}]'
+    # Docker omits Labels on some images; direct .Config.Labels then fails the whole template.
+    fmt = '[{{json .Id}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json (index .Config "Labels")}}]'
     return json.loads(docker('image','inspect','--format',fmt,target))
 
 def release_labels(labels):

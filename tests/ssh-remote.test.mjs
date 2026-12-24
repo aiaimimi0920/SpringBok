@@ -123,11 +123,12 @@ def fake(argv, **opts):
         config = dict(os='linux',architecture=platform.split('/')[1],config=dict(Labels=oci))
         out = ('latest' if failure=='digest' else 'sha256:'+'2'*64)+' '+json.dumps(config if failure=='single' else {'linux/amd64':config})
     elif args[:3] == ['image','inspect','--format'] and args[3].startswith('[{{json .Id}}'):
+        assert '(index .Config "Labels")' in args[3]
         ref = args[-1]
         if ref.endswith(':V1.10.0'):
             if not cached_tag: raise subprocess.CalledProcessError(1,argv)
             ref = profile['repository']+'@sha256:'+'2'*64
-        out = json.dumps(['current-image','linux','amd64',cache[ref],oci])
+        out = json.dumps(['current-image','linux','amd64',cache[ref],None if failure=='missing-labels' else oci])
     elif args[:2] == ['image','inspect']:
         assert args[2:4] == ['--format','{{.Os}}/{{.Architecture}} {{json .RepoDigests}}']
         if args[-1] not in cache: raise subprocess.CalledProcessError(1,argv)
@@ -162,7 +163,8 @@ def run(mode,expected,credentials=None):
     result = json.loads(output.getvalue())
     assert result['status'] == expected, (mode,expected,result)
     if mode == 'resolve' and expected == 'ready': assert result['image'] == 'sha256:'+'2'*64
-    if mode == 'version' and expected == 'ready': assert result == dict(status='ready',**release)
+    if mode == 'version' and expected == 'ready':
+        assert result == (dict(status='ready') if failure=='missing-labels' else dict(status='ready',**release))
     if expected == 'healthy' and plan['action'].endswith('-api'):
         assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
     assert all(c*32 not in output.getvalue() for c in 'xyz')
@@ -214,7 +216,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert len(changes)==2 and (root/'.env').read_text()==env
     def advance(action):
         plan.update(action=action,head=plan['taskId'],taskId=str(uuid.uuid4()),previous=plan['image'])
-    del plan['release']; advance('verify'); run('version','ready'); plan.update(action='verify-api')
+    del plan['release']; advance('verify'); run('version','ready')
+    failure='missing-labels'; run('version','ready'); failure=None; plan.update(action='verify-api')
     run('inspect','ready'); assert not probes
     failure='before'; run('apply','unstarted'); failure=None
     run('apply','healthy'); run('reconcile','healthy')

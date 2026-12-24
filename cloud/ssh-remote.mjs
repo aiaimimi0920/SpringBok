@@ -1,0 +1,190 @@
+// Single fixed program. SSH invokes the login shell, so no plan or secret goes in the command.
+// JSON on stdin is data only. Docker runs with an argv array and a fixed local socket.
+export const remoteProgram = String.raw`
+import hashlib, json, os, re, secrets, socket, stat, subprocess, sys
+from pathlib import Path
+
+os.umask(0o077)
+home = Path.home()
+env = dict(HOME=str(home), PATH='/usr/bin:/bin', DOCKER_HOST='unix:///var/run/docker.sock')
+request = json.load(sys.stdin)
+mode = request['mode']
+started = False
+
+def need(ok):
+    if not ok:
+        raise ValueError('precondition')
+
+def docker(*args, cwd=None, timeout=15):
+    return subprocess.run(['/usr/bin/docker', *args], check=True, cwd=cwd, env=env,
+        timeout=timeout, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, text=True).stdout.strip()
+
+def ready():
+    need(sys.platform == 'linux' and os.geteuid() != 0 and os.access(home, os.W_OK))
+    owned(home, True)
+    need(docker('info', '--format', '{{.OSType}}') == 'linux')
+    version = docker('compose', 'version', '--short').lstrip('v').split('.')
+    need(tuple(map(int, version[:2])) >= (2, 20))
+
+def write(path, value, public=False):
+    with path.open('x', encoding='utf8') as f:
+        f.write(value)
+        f.flush()
+        os.fsync(f.fileno())
+    if public:
+        path.chmod(0o644)
+
+def owned(path, directory=False):
+    st = path.lstat()
+    need((stat.S_ISDIR if directory else stat.S_ISREG)(st.st_mode))
+    need(st.st_uid == os.getuid() and not st.st_mode & 0o022)
+    return path
+
+def read(path):
+    return json.loads(owned(path).read_text(encoding='utf8'))
+
+def file_hash(path):
+    return hashlib.sha256(owned(path).read_bytes()).hexdigest()
+
+def inventory():
+    ids = docker('ps', '-aq', '--no-trunc', '--filter', label).splitlines()
+    need(len(ids) == len(images))
+    result = {}
+    for cid in ids:
+        data = json.loads(docker('inspect', '--type', 'container', cid))[0]
+        tags = data['Config']['Labels']
+        service = tags['com.docker.compose.service']
+        need(tags['com.docker.compose.project'] == project and tags['springbok.instance'] == instance)
+        need(service in images and service not in result)
+        expected = images[service]
+        need(data['Config']['Image'] in (expected, expected.removeprefix('docker.io/library/')))
+        need(data['State']['Running'] and data['State']['Health']['Status'] == 'healthy')
+        if service == app:
+            ports = [p for bindings in data['NetworkSettings']['Ports'].values() for p in (bindings or [])]
+            need(ports == [{'HostIp':'127.0.0.1', 'HostPort':str(plan['port'])}])
+        result[service] = cid
+    return result
+
+def empty():
+    need(not os.path.lexists(root))
+    need(not docker('ps', '-aq', '--filter', label))
+    need(not docker('ps', '-aq', '--filter', 'name=^/'+project+'[-_](gateway|postgres|redis|web)[-_][0-9]+$'))
+    for resource in ('volume', 'network'):
+        need(not docker(resource, 'ls', '-q', '--filter', label))
+        need(not docker(resource, 'ls', '-q', '--filter', 'name=^' + project + '_'))
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', plan['port']))
+
+def setup():
+    root.mkdir(mode=0o700)
+    write(root/'instance', json.dumps(identity))
+    values = {'SERVICE_PORT':plan['port']}
+    if app == 'gateway':
+        password = secrets.token_hex(32)
+        values = dict(GATEWAY_BIND_HOST='127.0.0.1', GATEWAY_PORT=plan['port'],
+            GATEWAY_CONSOLE_REMOTE_ACCESS='false', GATEWAY_MANAGEMENT_TOKEN=request['credentials']['management'],
+            GATEWAY_API_KEY=request['credentials']['apiKey'], GATEWAY_API_KEY_SECRET=secrets.token_hex(32),
+            GATEWAY_POSTGRES_PASSWORD=password, GATEWAY_DATABASE_URL='postgres://gateway:'+password+'@postgres:5432/gateway')
+        (root/'postgres/initdb').mkdir(parents=True)
+        (root/'postgres/initdb').chmod(0o755)
+    write(root/'.env', ''.join(k+'='+str(v)+'\n' for k,v in values.items()))
+    files = request['files']
+    for name,text in files.items():
+        need(name == 'docker-compose.yml' or re.fullmatch(r'postgres/initdb/[a-z0-9-]+\.sql', name))
+        write(root/name, text, name.endswith('.sql'))
+    write(root/'checks', json.dumps({n:file_hash(root/n) for n in ['.env', *files]}))
+
+def match():
+    owned(root, True)
+    need(read(root/'instance') == identity)
+    checks = read(root/'checks')
+    need(set(checks) == {'.env', *profile.get('files',['docker-compose.yml'])})
+    need(not (root/'.env').stat().st_mode & 0o077)
+    if app == 'gateway':
+        owned(root/'postgres', True)
+        owned(root/'postgres/initdb', True)
+    for name,expected in checks.items():
+        need(name in ['.env','docker-compose.yml', *profile.get('files', [])])
+        need(file_hash(root/name) == expected)
+
+def compose(*args):
+    docker('compose', '--project-name', project, '--env-file', '.env', '-f', 'docker-compose.yml',
+        '-f', override.name, *args, cwd=root, timeout=200)
+
+def run():
+    global project, root, instance, plan, profile, label, images, identity, app, override, started
+    ready()
+    if mode == 'probe':
+        return {'status':'ready'}
+    plan = request['plan']
+    action, task = plan['action'], plan['taskId']
+    profile, project, instance = plan['profile'], plan['project'], plan['instance']
+    need(re.fullmatch('sb-[a-z][a-z0-9-]{0,30}', project) and re.fullmatch('[a-f0-9-]{36}', task))
+    root = home/('.springbok-'+project)
+    label = 'label=com.docker.compose.project='+project
+    app = profile['service']
+    identity = [instance, project, plan['port'], profile]
+    images = dict(profile['dependencies'])
+    images[app] = profile['repository']+'@'+(plan['previous'] or plan['image'])
+    receipt = root/(task+'.done')
+    override = root/(task+'.json')
+    if action == 'install' and mode != 'reconcile':
+        empty()
+        old = {}
+    else:
+        match()
+        if mode == 'reconcile':
+            proof = read(receipt)
+            images[app] = profile['repository']+'@'+plan['image']
+            need(proof['ids'] == inventory() and proof['plan'] == plan)
+            return proof['result']
+        old = read(root/(plan['head']+'.done'))['ids']
+        need(old == inventory())
+    if mode == 'inspect':
+        return {'status':'ready'}
+    need(mode == 'apply')
+    # Fetch before reserving a directory. Registry failures cannot strand an empty installation.
+    if action in ('install','update','rollback'):
+        targets = [profile['repository']+'@'+plan['image']]
+        if action == 'install':
+            targets.extend(profile['dependencies'].values())
+        for target in targets:
+            docker('image', 'pull', target, timeout=90)
+        if action == 'install':
+            empty()
+        else:
+            match()
+            need(inventory() == old)
+    started = True
+    if action == 'install':
+        setup()
+    write(root/(task+'.started'), task)
+    images[app] = profile['repository']+'@'+plan['image']
+    if action != 'verify':
+        services = {s:{'image':image, 'labels':{'springbok.instance':instance}} for s,image in images.items()}
+        write(override, json.dumps({'services':services}))
+        if action == 'restart':
+            compose('restart', '--no-deps', app)
+        else:
+            initial = action == 'install'
+            compose('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '150',
+                *([] if initial else ['--no-deps', app]))
+    if action == 'restart':
+        import time
+        for _ in range(60):
+            if docker('inspect','--format','{{.State.Health.Status}}',old[app]) == 'healthy':
+                break
+            time.sleep(2)
+    ids = inventory()
+    need(all(ids[s] == cid for s,cid in old.items() if s != app or action in ('verify','restart')))
+    result = {'status':'healthy', 'taskId':task, 'instance':instance, 'image':plan['image']}
+    write(receipt, json.dumps(dict(plan=plan, ids=ids, result=result)))
+    return result
+
+try:
+    print(json.dumps(run()))
+except Exception:
+    print(json.dumps({'status':'unconfirmed' if started else 'unstarted'}))
+`;
+export const remoteCommand = `/usr/bin/python3 -I -c '${remoteProgram.replaceAll("'", "'\\''")}'`;

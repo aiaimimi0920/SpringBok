@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { sshAction, runSshJob } from './ssh-store.mjs';
 import { beginPreparationRecovery, inspectPreparationRecovery } from './preparation-recovery.mjs';
 import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './connections-contract.mjs';
 import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs';
@@ -42,6 +43,8 @@ function instanceRecords(sql, instanceId, headOnly = false) {
 }
 
 export class ConnectionVault extends DurableObject {
+  ssh(owner, operation, input) { return sshAction(this, owner, operation, input); }
+  alarm() { return runSshJob(this); }
   observationPlan(owner, input) { return observationPlan(this, owner, input); }
   recordObservation(owner, input) { return recordObservation(this, owner, input); }
   retirementIndex(owner) { return retirementIndex(this, owner); }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'esbuild';
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const bundle = entry => build({ entryPoints: [join(root, entry)], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers'] }).then(result => result.outputFiles[0].text);
+const bundle = entry => build({ entryPoints: [join(root, entry)], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers', 'cloudflare:sockets'] }).then(result => result.outputFiles[0].text);
 const request = revision => ({ requestId: randomUUID(), revision, challenge: randomBytes(32).toString('hex') });
 const receipt = input => ({ protocolVersion: 2, requestId: input.requestId, planDigest: input.planDigest, challenge: input.challenge, outcome: 'observed' });
 const temporaryRoot = resolve(tmpdir());

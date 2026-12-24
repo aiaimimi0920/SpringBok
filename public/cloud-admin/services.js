@@ -5,6 +5,7 @@ import { importFields, importWorkerOptions, importDraft, importReview } from './
 import { createServiceList } from './service-list.js';
 import { applicationSecretFields } from './service-secrets.js';
 import { applicationSourceFields } from './service-source.js';
+import { sshPanel } from './ssh.js';
 
 const $ = id => document.getElementById(id);
 const element = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
@@ -71,6 +72,7 @@ function restoreFocus() {
   (returnFocus?.isConnected ? returnFocus : replacement || $('service-add')).focus();
 }
 function invalidate() {
+  sshPanel(null);
   deletionGeneration++; deletionReview = null; $('service-delete-dialog').close();
   for (const node of document.querySelectorAll('dialog[data-dynamic-dialog]')) node.close();
   serviceList.reset();
@@ -677,6 +679,7 @@ async function initialize() {
   try {
     const auth = await request('/api/admin/state'); if (!current(version)) return; session = auth;
     $('service-vps').hidden = !auth.vpsEnabled;
+    sshPanel(auth, 'services');
     const [result, resources] = await Promise.all([request('/api/admin/connections'), request('/api/admin/resources')]);
     if (!current(version)) return;
     connections = result.connections; registeredResources = resources.resources; adminProfiles = resources.adminProfiles??[]; applicationSecretProfiles = resources.applicationSecretProfiles??[];

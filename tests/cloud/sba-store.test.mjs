@@ -32,7 +32,7 @@ export default { async fetch(request, env) {
     const stub = env.SBA_TASKS.get(env.SBA_TASKS.idFromName('sba/v1/' + policy.github.applicationRepository + '/' + policy.environment));
     return Response.json(await stub[method](...args));
   } catch { return new Response('rejected', { status: 409 }); }
-}};`, resolveDir: root }, bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers'] })).outputFiles[0].text;
+}};`, resolveDir: root }, bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers', 'cloudflare:sockets'] })).outputFiles[0].text;
 const policy = { github: { repository: 'owner/executor', repositoryId: 123, applicationRepository: 'owner/application',
   workflowId: 99, workflowPath: '.github/workflows/sba-execute.yml', executorSha: 'a'.repeat(40), ref: `sba-executor-${'a'.repeat(40)}` },
   sourceSha: 'b'.repeat(40), environment: 'staging', configuration: {}, secretNames: [], runnerOrigin: 'https://runner.example.invalid' };

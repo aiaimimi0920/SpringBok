@@ -20,6 +20,8 @@ SpringBok 聚焦部署：添加连接 → 选择应用固定版本 → 配置目
 
 ## 连接保险库
 
+SSH 推送使用同一 owner 保险库、独立 `ssh_hosts` 与 `ssh_tasks` 表和 alarm，不占用 Cloudflare 账号/节点身份。连接信封绑定主机、端口、用户、指纹和不可变连接 ID；排队的初始化材料绑定整个计划，开始准备或取消时移除。运行期间不允许修改对应连接。密钥环轮换时需一并重验 SSH 连接，并等候旧排队材料处理完毕。详见 [VPS 与 Compose](../ai-docs/vps.md)。
+
 `ENABLE_CONNECTIONS=yes`、绑定及合法 `CONNECTIONS_ENCRYPTION_KEY` 是启用前提。
 该 secret 支持单把 32 字节随机密钥的 64 位十六进制表示（v1 信封），或最多 8 把不同密钥的 JSON 密钥环 `{"active":"k2","keys":{"k1":"<64hex>","k2":"<64hex>"}}`（v2 信封，保存在服务端）；
 `cloud/connections-crypto.mjs` 使用 AES-GCM、随机 IV，以及绑定密钥标识（v2）与 owner/连接/provider/target 的 AAD。数据库保存密文和公开元数据，不把 key 或凭据写入仓库、页面导出和日志。

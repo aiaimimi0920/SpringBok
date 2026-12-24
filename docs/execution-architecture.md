@@ -23,6 +23,8 @@ Core/Mongo/Periphery 作为首条产品链”的设计，不再将该方案作�
 经过审阅；环境过滤不是恶意代码沙箱。GitHub run 成功不等于业务成功；unknown 不自动重放。
 
 连接部署的候选可按 `SBA_PREFLIGHT_POLICY` 强制精确提交预检，见[验证说明](../ai-docs/validation.md)。
+
+制品只经私有 R2 读取，`SBA_ENGINE` 的 `/modules` 复用下述 nonce/binding 信封。输入为 `instanceId,previousTaskId,previousResultDigest,repository,sourceSha,environment,configurationDigest,buildKey,modules,artifacts`。独立按实例清单实查，按声明顺序返回数组，无法证明的行用 null；其余为 `{id,version,compatibility,sha256,verified}`（data 的 sha256 必须是 null，verified 要覆盖业务数据有效性）。不可直接回显候选值。确认和领证重算，变动拒绝，不覆盖旧计划。`ENABLE_SBA_PREFLIGHT_DISPATCH` 独立控制管理入口，不赋予部署 key 或受限自动化触发权限。
 `cloud/deployment-checkpoints.mjs` 在原任务的 SQLite DO 中独立保存最多 64 个事件，
 `src/sba/checkpoint-mailbox.mjs` 负责本地确认。回退到旧控制面时旧任务结构仍可读，
 但不再接收新检查点；不能在有依赖写前确认的在途任务时切换。先部署兼容控制面，

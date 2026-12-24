@@ -26,9 +26,21 @@ node pages/check-example.mjs /absolute/path/to/your-service
 ```
 
 1. 运维者审阅应用仓库 `.github/workflows/sba-preflight.yml` 及其调用的脚本、依赖和工具链。必须校验所选提交与实际检出的 HEAD 一致，按正式环境构建，关键步骤不能条件跳过或忽略失败。禁止生产凭据、写权限、OIDC、持久化检出凭据及不可信缓存。固定依赖版本。用 `git rev-parse <approved-sha>:.github/workflows/sba-preflight.yml` 取 **Git blob SHA**，不是提交 SHA；工作流变更后需重新审阅。两个数字分别是应用仓库和该工作流的 GitHub ID。
-2. 在目标提交上独立执行该工作流。平台通过应用 GitHub 连接读取 Git 树与 Actions 记录（需要 Contents、Actions 读取权限），不会自动触发预检或向其传递部署秘密。平台核验的是指定工作流的运行结果，不能仅凭成功状态证明每个脚本都正确执行或仓库未自行注入秘密。
+2. 默认在目标提交独立执行该工作流。平台通过应用 GitHub 连接读取 Git 树与 Actions 记录（需要 Contents、Actions 读取权限），不会向其传递部署秘密。平台核验的是指定工作流的运行结果，不能仅凭成功状态证明每个脚本都正确执行或仓库未自行注入秘密。
 3. 新建、升级、预升级和修复候选在计划和首次提交时均检查：普通文件及固定 blob、同仓库和提交、指定工作流按 `workflow_dispatch` 和 `head_sha` 查询的首条记录、首次尝试、无关联 PR、创建不超过 24 小时且已成功。普通 CI、重跑、排队及失败不算通过，不向前寻找旧成功。计划摘要绑定 `repositoryId`、`workflowId`、`workflowBlobSha`、`sourceSha`、`runId`、`createdAt`（毫秒）。
 4. HTTP 409：`preflight-policy-invalid` 为策略或登记错误，`preflight-unavailable` 为无法安全读取，`preflight-workflow-mismatch` 为身份或文件不匹配，`preflight-required` 为缺记录，`preflight-not-passed` 为未通过，`preflight-expired` 为时间无效。提交前证明变化也会使原计划失效。只读目录、已接收任务的准备恢复和独立验证、原预览清理以及旧固定策略通道不会重新选择构建证明。
+
+### 由管理站调度
+
+仅在仓库已保护不可移动的轻量标签 `sba-preflight-<40位提交SHA>`、固定工作流且该 GitHub 连接另外有 Actions 写权限时，才配置 `ENABLE_SBA_PREFLIGHT_DISPATCH=yes`。管理站“构建预检与计划”或[管理 API](management-api.md)的 preflight 在缺证明或成功证明过期时才派发；计划本身、目录和部署 key 不触发。工作流必须只按标签检出并核对实际 SHA，不接收业务输入。先记录 owner、仓库、工作流、提交及上次过期 run 的唯一派发意图，丢答只核对，不自动重复 POST。pending 等待完成后再查，failed 须审查后发起新的首轮运行，unconfirmed 先核对 Actions；只有 passed 才继续生成计划。
+
+### 可信构建与差异部署
+
+v3 `pipeline` 仅约束正式 deploy/update；未声明保持原协议。包含 `lockDigest`、`toolchainDigest`、`argumentsDigest`（实际依赖锁、工具链、非秘密构建参数的 SHA-256 小写十六进制）、`architecture`（linux-x64、linux-arm64、win32-x64、wasm32 或 portable）和按依赖顺序排列的 `modules`（1–16）。每项恰为 `id`（`[a-z][a-z0-9-]{1,31}`，唯一）、`kind`（runtime、pages、tool、image 或 data）、`version`（1–40 位字母数字及 `._-`，字母数字开头）、`compatibility`（兼容合同摘要）、`dependsOn`（之前的模块 ID 数组，不重复）。数据库架构、格式、算法或工具链会影响的模块必须声明相应依赖和兼容合同。软件和数据可分别标版本。
+
+运维方为控制面绑定专用私有 R2 `SBA_BUILDS`。写入方必须是独立受信发布器，先验证成功首轮 run、精确仓库、提交、工作流和构建输入，逐项核验产物来自该运行，不能把写权限给候选代码。`sdk/builds.mjs` 的 `publishBuild(bucket,identity,files)` 接受 `{repository,repositoryId,sourceSha,workflowId,workflowBlobSha,runId,pipeline}` 和按非 data 模块 ID 索引的 Uint8Array（每件 1 B–32 MiB，合计最多 128 MiB）。仅条件创建摘要对象和完整身份索引；不存生产秘密、实时数据、审计结果、数据库或现场快照。定时刷新可凭已核准发布身份调用 `loadArtifact(bucket,identity,id)`，不按 latest 读取，不把 R2 访问权传给候选。无有效索引则计划拒绝，不能降级重编。
+
+`request.executionPlan` 包含 `buildKey`、`runId`、`artifacts`（按序的 id、sha256、size）、`skip` 及 `observationDigest`。更新可由独立业务绑定实时核对，只有版本、兼容性、静态字节及依赖均通过才跳过。data 没有缓存，只能实查同版有效业务数据或现场刷新。无绑定、首发、域名迁移均全量；绑定异常或核验漂移阻断。受信执行器在领证前经同源 OIDC 下载未跳过制品，每批最多 3 个独立模块，校验长度和摘要，仅传 `SBA_BUILD_DIR/module-<id>`。应用必须遵循计划、在写入锁内重新核对资源、串行写并验证最终状态，成功或已发布未验证回执还必须通过 `plan-applied` 和 `modules-verified`；更新仍须备份和数据保留检查。先更新固定执行器，再接入应用。
 
 ## 下一层验证
 

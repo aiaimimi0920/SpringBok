@@ -14,10 +14,11 @@ import { restartUpdateRequest } from './unstarted-update-recovery.mjs';
 import { automationDeploymentRequest } from './automation-deployment.mjs';
 import { serviceObservationRequest } from './service-observation-api.mjs';
 import { inspectService } from './service-recovery.mjs';
+import { preflightRule } from './deployment-preflight.mjs';
 import { requireSba } from './sba-control.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export const deploymentActions = Object.freeze([
-  'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify', 'inspect',
+  'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify', 'inspect', 'preflight',
   'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
   'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit',
 ]);
@@ -55,7 +56,12 @@ export async function adminDeploymentRequest(request,env,session,readBody){
     if(url.pathname.endsWith('/verify')){if(!connectedEnabled(env))return reply({error:'deployment-disabled'},503);return reply(await startServiceVerification(env,vault,session.actor,input));}
     if (['delete-plan','delete-submit','delete-reconcile'].some(route => url.pathname.endsWith('/' + route))) return reply(await serviceDeletionRequest(env, vault, session, url.pathname.split('/').at(-1), input));
     if (['import-preview','import-submit'].some(route => url.pathname.endsWith('/' + route))) return reply(await serviceImportRequest(env, session, url.pathname.split('/').at(-1), input));
-    if(['catalog','versions','application'].some(route=>url.pathname.endsWith('/'+route)))return reply(await vault.serviceCatalog(session.actor,url.pathname.split('/').at(-1),input));
+    if(url.pathname.endsWith('/preflight'))return reply(await vault.ensurePreflight(session.actor,input));
+    if(['catalog','versions','application'].some(route=>url.pathname.endsWith('/'+route))){
+      const result=await vault.serviceCatalog(session.actor,url.pathname.split('/').at(-1),input);
+      if(result.status==='ready' && env.ENABLE_SBA_PREFLIGHT_DISPATCH==='yes' && preflightRule(env.SBA_PREFLIGHT_POLICY,result.repository))result.ensurePreflight=true;
+      return reply(result);
+    }
     if(url.pathname.endsWith('/service-state'))return reply(await serviceState(env,vault,session.actor,input));
     if(url.pathname.endsWith('/submit'))return reply(await submitConnected(env,session,input));
     if(url.pathname.endsWith('/state')||url.pathname.endsWith('/reconcile')){exactSba(input,['taskId']);return reply(await connectedState(env,session.actor,input.taskId,url.pathname.endsWith('/reconcile')));}

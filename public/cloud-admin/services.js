@@ -1,4 +1,5 @@
 import { newerVersion, valueAt, serviceErrors } from './service-model.mjs';
+import { ensurePreflight,showPreflight } from './service-build.js';
 import { resourceLabels } from './resource-model.mjs';
 import { importFields, importWorkerOptions, importDraft, importReview } from './service-import.js';
 import { createServiceList } from './service-list.js';
@@ -56,6 +57,7 @@ function controls() {
   const versionReady = deletingPreview || (!updateTarget || newerVersion(application?.manifest?.version, updateTarget.instance.application.version)) && (!rehearsing || application?.manifest?.schemaVersion === 3 && application?.declaration?.schemaVersion === 2);
   $('service-submit').disabled = !session || busy || selectionBusy || submitting || expired || !application || application.status !== 'ready' || !versionReady || (repairing && !repairOptions(application).some(row => row.id === $('service-repair')?.value)) || (!preview && !selectedResources.ready) || (preview && !importing && !preview.executionEnabled);
   $('service-submit').textContent = deletingPreview || cleanupRepair ? '确认删除测试环境' : repairing ? (preview ? '确认修复' : '预览修复') : rehearsing ? (preview ? '确认预升级测试' : '预升级测试') : importing ? (preview ? '确认导入' : '读取服务') : preview ? (updateTarget ? '确认升级' : '确认部署') : (updateTarget ? '升级' : '部署');
+  if(!preview && !importing && !deletingPreview && application?.ensurePreflight)$('service-submit').textContent='构建预检与计划';
   $('service-submit').classList.toggle('danger', deletingPreview || cleanupRepair); $('service-submit').classList.toggle('primary', !deletingPreview && !cleanupRepair);
   $('service-back').hidden = !preview || deletingPreview; $('service-back').disabled = busy || submitting;
   $('service-edit').hidden = !!preview || application?.status !== 'ready'; $('service-review').hidden = !preview;
@@ -493,6 +495,7 @@ async function prepare(event) {
   const version = dialogGeneration, pageVersion = generation, data = application;
   busy = true; controls(); dialogNotice('正在校验部署计划…');
   try {
+    if(!importing && !deletingPreview && data.ensurePreflight && !await ensurePreflight(data,request,api,()=>currentDialog(version,pageVersion),dialogNotice))return;
     if (repairing) {
       const repairId = $('service-repair').value;
       if(!repairOptions(data).some(row => row.id === repairId))throw new Error('请选择匹配当前错误的修复操作');
@@ -591,10 +594,6 @@ async function prepare(event) {
     $('service-review').replaceChildren(details, risk); dialogNotice('');
   } catch (error) { if (currentDialog(version, pageVersion)) dialogNotice(error instanceof SyntaxError ? 'JSON 配置格式不正确' : error.message, 'error'); }
   finally { if (currentDialog(version, pageVersion)) { busy = false; controls(); if (preview) $('service-back').focus(); } }
-}
-function showPreflight(details, plan) {
-  const proof = plan.application.preflight;
-  if (proof) details.append(element('dt', '构建预检'), element('dd', `通过 · #${proof.runId}`));
 }
 async function submit() {
   if (importing) { await submitImport(); return; }

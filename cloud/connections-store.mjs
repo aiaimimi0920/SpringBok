@@ -6,7 +6,7 @@ import { verifyConnection } from './connections-provider.mjs';
 import { resourceInput, discoverResources } from './resources.mjs';
 import { resourceCapacity } from './resource-capacity.mjs';
 import { deploymentInput, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
-import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan } from './sba-control.mjs';
+import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan, sbaRequest } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
 import { serviceSummary, serviceEntries, serviceId, updateOperation } from './service-instance.mjs';
 import { connectedTaskId } from './connected-store.mjs';
@@ -17,7 +17,8 @@ import { automaticDraft, provisionDeployment } from './deployment-provisioning.m
 import { servicePreviewDraft, continuesInstance, createsResources } from './service-preview.mjs';
 import { serviceRepairDraft } from './service-repair.mjs';
 import { recoveryDraft } from './service-recovery.mjs';
-import { withPreflight } from './deployment-preflight.mjs';
+import { withPreflight, ensurePreflight } from './deployment-preflight.mjs';
+import { modulePlan } from './module-plan.mjs';
 import { deletionPlan, deleteService, deletionRecord, reconcileDeletion, assertNotDeleting } from './service-deletion.mjs';
 import { adminProfiles, saveAdminProfile, reserveBootstrap, bootstrapCredential } from './admin-profiles.mjs';
 import { cancellationIdentity, cancellationRecord, sameCancellation } from './deployment-cancellation.mjs';
@@ -172,6 +173,7 @@ export class ConnectionVault extends DurableObject {
       sql.exec('INSERT INTO service_imports VALUES(?,?)', record.id, JSON.stringify(record)); return record;
     });
   }
+  ensurePreflight(owner,input){return ensurePreflight(this,owner,input);}
   async deploymentDraft(owner, raw, preloadedApplication = null) {
     if (raw?.instance?.id || raw?.instanceId) assertNotDeleting(this, owner, raw.instance?.id ?? raw.instanceId);
     if (raw?.action === 'recover') {
@@ -209,6 +211,8 @@ export class ConnectionVault extends DurableObject {
     const plan={application,policy,connections:{github:input.github,cloudflare:input.cloudflare},resources,configuration,...(automatic??{})};
     if(input.instance)plan.operation=await updateOperation(this,owner,input.instance,plan,input.domainMigration?Object.keys(input.domains):null);
     if(input.domainMigration)plan.operation.domainSelections=structuredClone(input.domains);
+    if(manifest.pipeline) application.executionPlan=await modulePlan(this.env,plan);
+    sbaRequest(plan.policy,'service-update-validation',manifest,plan.operation??null,application.executionPlan);
     return {...plan,digest:await sbaDigest({application,policy,connections:plan.connections,resources,...(automatic?{accounts:plan.accounts,credentials:plan.credentials}:{}),...(plan.applicationSecrets?{applicationSecrets:plan.applicationSecrets}:{}),...(plan.operation?{operation:plan.operation}:{})})};
   }
   deploymentGuard(owner){
@@ -223,6 +227,7 @@ export class ConnectionVault extends DurableObject {
       requireSba(!this.deploymentCancellation(owner,taskId));
       const record={taskId,digest:plan.digest,connections:plan.connections,accountId:null,createdAt:Date.now(),service:serviceSummary(taskId,plan)};
       if(plan.application.preflight)record.preflight=plan.application.preflight;
+      if(plan.application.executionPlan)record.executionPlan=plan.application.executionPlan;
       if(plan.operation?.domainMigration)record.domainMigration={selections:plan.operation.domainSelections,edges:plan.operation.domainMigration};
       assertNotRetired(this,owner,record.service.id);
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。

@@ -1,5 +1,7 @@
 import { connectedStub, connectedTaskId, accountStub } from './connected-store.mjs';
 import { sbaRequest, canonicalSba, exactSba, requireSba, requirePlan, sbaPolicy } from './sba-control.mjs';
+import { buildIdentity } from './module-plan.mjs';
+import { loadArtifact } from '../sdk/builds.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
 import { recoverSbaReceipt } from '../src/sba/artifact.mjs';
 import { githubSourcePack, SOURCE_CONTENT_TYPE } from '../src/sba/source.mjs';
@@ -59,7 +61,7 @@ export async function executeReserved(env,owner,taskId,plan,reservation,recovery
   if(createsResources(plan))plan=await vault.provisionDeployment(owner,taskId,plan,recoveryId);
   // Bind generated IDs as well as names before the runner can receive credentials.
   if(plan.accounts)for(const id of accountIds)await accountStub(env,id).bindCreated(owner,taskId,plan.digest,Object.values(plan.resources).filter(row=>row.accountId===id).map(row=>'identity:'+row.remoteId),plan.operation?.instanceId??taskId);
-  const request=sbaRequest(plan.policy,taskId,plan.application.manifest,plan.operation??null);
+  const request=sbaRequest(plan.policy,taskId,plan.application.manifest,plan.operation??null,plan.application.executionPlan);
   const stub=connectedStub(env,taskId);await stub.initialize(owner,taskId,plan);
   const claim=await stub.begin(owner,{request,manifest:plan.application.manifest});
   if(!claim.dispatch)return {...claim.snapshot,taskId};
@@ -146,7 +148,8 @@ export async function connectedMachineRouter(request,env,readBody){
       }
       return reply({settled:true});
     }
-    exactSba(input,['taskId','requestDigest']);connectedTaskId(input.taskId);requireSba(typeof input.requestDigest==='string'&&/^[a-f0-9]{64}$/.test(input.requestDigest));
+    const artifact=url.pathname==='/sba/v2/source' && Object.hasOwn(input,'artifact');
+    exactSba(input,['taskId','requestDigest',...(artifact?['artifact']:[])]);connectedTaskId(input.taskId);requireSba(typeof input.requestDigest==='string'&&/^[a-f0-9]{64}$/.test(input.requestDigest));
     phase='pending';
     const stub=connectedStub(env,input.taskId),record=await stub.bootstrap(),policy=record.plan.policy;
     phase='request';
@@ -161,6 +164,12 @@ export async function connectedMachineRouter(request,env,readBody){
     const executor=createGithubExecutor(policy.github,{token:env.SBA_GITHUB_TOKEN});requireSba((await executor.inspectRun(identity.runId,job.request,job.manifest)).status==='pending');
     const vault=vaultFor(env,record.owner);
     if(url.pathname==='/sba/v2/source'){
+      if(artifact){
+        const row=job.request.executionPlan?.artifacts.find(m=>m.id===input.artifact);
+        requireSba(row && !job.request.executionPlan.skip.includes(row.id));
+        const bytes=await loadArtifact(env.SBA_BUILDS,buildIdentity(record.plan.application),row.id);
+        return new Response(bytes,{headers:{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff'}});
+      }
       phase='secrets';
       const token=await vault.deploymentCredential(record.owner,record.plan.verificationOf??input.taskId,'github');
       phase='source';

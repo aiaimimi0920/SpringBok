@@ -1,5 +1,5 @@
 import { accountStub, connectedStub, connectedTaskId } from './connected-store.mjs';
-import { sbaDigest, sbaRequest, canonicalSba, requireSba, requirePlan } from './sba-control.mjs';
+import { sbaDigest, canonicalSba, requireSba, requirePlan } from './sba-control.mjs';
 import { compareVersions } from '../src/sba/contract.mjs';
 import { deploymentTargets } from './deployment-contract.mjs';
 import { migrationEdges } from './domain-migration.mjs';
@@ -38,6 +38,5 @@ export async function updateOperation(vault, owner, instance, plan, selectedDoma
   const operation = { action: 'update', instanceId: instance.id, previousTaskId: instance.previousTaskId,
     previous: { sourceSha: job.request.sourceSha, applicationVersion: job.request.applicationVersion },
     previousResultDigest: await sbaDigest(job.result), ...(edges ? {domainMigration: edges} : {}) };
-  sbaRequest(plan.policy, 'service-update-validation', plan.application.manifest, operation);
   return operation;
 }

@@ -25,6 +25,7 @@ export const serviceErrors = new Map([
   ['preflight-workflow-mismatch', '构建预检与受信工作流或提交不匹配'],
   ['preflight-not-passed', '该提交的构建预检尚未通过'],
   ['preflight-expired', '构建预检已过期或时间无效'],
+  ['build-proof-unavailable', '可信构建产物缺失或身份不匹配'],
 ]);
 
 export const statusText = status => ({

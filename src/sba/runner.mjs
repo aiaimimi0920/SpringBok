@@ -199,7 +199,7 @@ export async function readExecutionResult(path, request, execution) {
 }
 
 // tempRoot 必须是执行器控制的目录；每次新建独立输入/输出位置，不接受旧结果。
-export async function executeCheckout({ checkout, request, tempRoot, environment = process.env, invoke = invokePowerShell, checkpoint }) {
+export async function executeCheckout({ checkout, request, tempRoot, environment = process.env, invoke = invokePowerShell, checkpoint, buildDirectory }) {
   const checked = await inspectCheckout(checkout, request);
   if (invoke === invokePowerShell) nativeEntrypointInterpreter(checked.manifest);
   const temporary = await realpath(tempRoot);
@@ -208,6 +208,11 @@ export async function executeCheckout({ checkout, request, tempRoot, environment
   const requestPath = join(directory, 'request.json');
   const resultPath = join(directory, 'application-result.json');
   const childEnvironment = applicationEnvironment(environment, checked.manifest, directory, checked.input);
+  if (checked.input.executionPlan) {
+    const root=await realpath(buildDirectory);
+    if (!inside(temporary,root) || inside(checked.root,root)) reject();
+    childEnvironment.SBA_BUILD_DIR=root;
+  }
   await writeFile(requestPath, JSON.stringify(checked.input), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   const enabled = checked.input.schemaVersion === 3 && checked.input.action !== 'verify' && typeof checkpoint === 'function';
   const mailbox = enabled ? await mkdtemp(join(directory, 'checkpoints-')) : null;

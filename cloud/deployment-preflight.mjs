@@ -2,6 +2,7 @@ import { createGithubExecutor } from '../src/sba/github.mjs';
 import { openToken } from './connections-crypto.mjs';
 import { exactSba, requirePlan, requireSba, sbaPolicy } from './sba-control.mjs';
 import { applicationRepository, serviceRepository } from './service-catalog.mjs';
+import { connectionReference } from './deployment-contract.mjs';
 
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const path = '.github/workflows/sba-preflight.yml';
@@ -61,4 +62,37 @@ export async function withPreflight(vault, owner, reference, application) {
   catch { throw new Error('preflight-unavailable'); }
   vault.activeConnection(reference.id, reference.revision);
   return { ...application, preflight: verifyPreflight(rule, sourceSha, evidence) };
+}
+
+export async function ensurePreflight(vault,owner,input) {
+  exactSba(input,['github','repository','sourceSha']);
+  requireSba(vault.env.ENABLE_SBA_PREFLIGHT_DISPATCH==='yes');
+  const {github,repository,sourceSha}=input;
+  connectionReference(github);
+  await vault.deploymentDraft(owner,{...input,action:'application'});
+  const rule=preflightRule(vault.env.SBA_PREFLIGHT_POLICY,repository);
+  requireSba(rule);
+  const {row,sealed}=vault.activeConnection(github.id,github.revision);
+  const token=await openToken(vault.env.CONNECTIONS_ENCRYPTION_KEY,owner,row,sealed);
+  const client=createGithubExecutor({...sbaPolicy(vault.env).github,applicationRepository:repository},{token});
+  const proof=await client.preflightEvidence(sourceSha,rule.workflowId);
+  requireSba(proof.blob===rule.workflowBlobSha);
+  const latest=proof.runs.workflow_runs;
+  requireSba(Array.isArray(latest) && (latest.length===1 || (!latest.length && proof.runs.total_count===0)));
+  if (latest.length) {
+    try {return {status:'passed',proof:verifyPreflight(rule,sourceSha,proof)};}
+    catch(error) {
+      if(error.message==='preflight-not-passed')return {status:latest[0].status==='completed'?'failed':'pending',runId:latest[0].id};
+      if(error.message!=='preflight-expired' || !(Date.parse(latest[0].created_at)<Date.now()-86400000))throw error;
+    }
+  }
+  return client.dispatchPreflight(rule,sourceSha,()=>vault.ctx.storage.transactionSync(()=>{
+    vault.activeConnection(github.id,github.revision);
+    const sql=vault.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS preflight_dispatch (identity TEXT PRIMARY KEY,created INTEGER NOT NULL)');
+    const key=[rule.repositoryId,rule.workflowId,sourceSha,latest[0]?.id??0].join('/');
+    if(sql.exec('SELECT 1 FROM preflight_dispatch WHERE identity=?',key).toArray().length)return false;
+    requireSba(sql.exec('SELECT COUNT(*) AS n FROM preflight_dispatch').one().n<10000);
+    sql.exec('INSERT INTO preflight_dispatch VALUES(?,?)',key,Date.now());return true;
+  }));
 }

@@ -26,8 +26,13 @@ async function setup(enabled='yes',bootstrap=false) {
   }
   const first=(await f.service('plan',{...f.input,github:f.github,repository:'owner/repo'})).json();
   assert.equal((await f.submit(first)).status,200);
-  f.receipt(await(await f.machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED'});
+  const diagnostics = { failedStep: 'admin-publish', category: 'WRITE_UNCONFIRMED', effects: 'POSSIBLE',
+    retryable: false, recovery: 'RECONCILE_REQUIRED', stages: [
+      { id: 'build', status: 'succeeded', durationMs: 12, effects: 'NONE' },
+      { id: 'admin-publish', status: 'unknown', durationMs: 34, effects: 'POSSIBLE' }] };
+  f.receipt(await(await f.machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED', diagnostics});
   const original=(await f.api('reconcile',{taskId:first.taskId})).json();assert.equal(original.job.status,'unknown');
+  assert.deepEqual(original.job.result.diagnostics, diagnostics);
   f.state.manifestOverride={schemaVersion:3,actions:{...previewManifest().actions,repair:{timeoutSeconds:300}},
     secrets:['CLOUDFLARE_API_TOKEN',...(bootstrap?['ADMIN_BOOTSTRAP_PASSWORD']:[])],repairs:[{id:'admin-publish',name:'补发后台',fromErrorCodes:['ADMIN_PUBLISH_FAILED'],secretNames:['CLOUDFLARE_API_TOKEN']}]};
   return {...f,first,original,body:{action:'repair',instanceId:first.taskId,previousTaskId:first.taskId,sourceSha:updatedSha,repairId:'admin-publish'}};

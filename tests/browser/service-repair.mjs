@@ -9,10 +9,24 @@ const directory=process.env.UI_EVIDENCE_DIR??'test-results';await mkdir(director
 try{
   state.manifestOverride={schemaVersion:3,actions:previewManifest().actions};
   const original=(await service('plan',{...input,github,repository:'owner/repo'})).json();assert.equal((await submit(original)).status,200);
-  receipt(await(await machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED'});
+  receipt(await(await machine()).json(),'unknown',{errorCode:'ADMIN_PUBLISH_FAILED',diagnostics:{
+    failedStep:'admin-publish',category:'WRITE_UNCONFIRMED',effects:'POSSIBLE',retryable:false,recovery:'RECONCILE_REQUIRED',
+    stages:[{id:'runtime-build',status:'succeeded',effects:'NONE',durationMs:123},
+      {id:'admin-publish',status:'unknown',effects:'POSSIBLE',durationMs:0}]}});
   const parent=(await api('reconcile',{taskId:original.taskId})).json();
   state.tagPages=[];
-  await ready(page);await page.getByRole('button',{name:'修复',exact:true}).click();
+  await ready(page);
+  await page.getByRole('button',{name:'详情',exact:true}).click();
+  const timeline = page.locator('details').filter({has:page.locator('summary',{hasText:'执行诊断 · 2 阶段'})});
+  await timeline.locator('summary').press('Enter');
+  await timeline.getByText('未确认 · 可能已写入 · 0 ms',{exact:true}).waitFor();
+  await timeline.getByText('成功 · 无写入 · 123 ms',{exact:true}).waitFor();
+  await timeline.getByText('需核对现场',{exact:true}).waitFor();
+  await page.setViewportSize({width:320,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.setViewportSize({width:1440,height:1000});
+  await page.getByRole('button',{name:'收起',exact:true}).click();
+  await page.getByRole('button',{name:'修复',exact:true}).click();
   await page.locator('#service-repair').waitFor();assert.equal(await page.locator('#service-submit').isDisabled(),true);
   state.manifestOverride={schemaVersion:3,actions:{...previewManifest().actions,repair:{timeoutSeconds:300}},repairs:[{id:'admin-publish',name:'补发后台',fromErrorCodes:['ADMIN_PUBLISH_FAILED'],secretNames:['CLOUDFLARE_API_TOKEN']}]};
   await page.getByRole('button',{name:'指定来源',exact:true}).click();

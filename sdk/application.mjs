@@ -42,6 +42,7 @@ export async function executeApplication({manifest,request,environment,checkpoin
   const common={request:structuredClone(input),signal,remainingMs:()=>Math.max(0,budget-(now()-start)),
     secret:name=>{ensure(secretNames.includes(name) && typeof environment[name]==='string' && environment[name]);return environment[name];}};
   const stages=[],journal=[];
+  let providerCode;
   let effects='NONE',current='sdk-setup',since=start,phase='setup',openWrite=false;
   async function record(status,impact,resources){
     if(!checkpoint){ensure(impact==='NONE');return;}
@@ -63,6 +64,13 @@ export async function executeApplication({manifest,request,environment,checkpoin
       ensure(observation.writer===taskId && sameVersions(observation.versions,context.versions));
       completed('NONE');
     }
+    // Snapshot only fixed, adapter-declared classifications. Never propagate
+    // thrown text or arbitrary properties of a provider error into a receipt.
+    const codes=definition.writeFailureCodes??[];
+    ensure(Array.isArray(codes) && codes.length<=64 && codes.every(c=>typeof c==='string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(c)));
+    const allowed=new Set(codes);
+    let reported;
+    const unconfirmed=code=>{ensure(allowed.has(code));reported={code,error:new Error('SBA_SDK_WRITE_UNCONFIRMED')};throw reported.error;};
     let steps=definition.steps;
     if(executionPlan){
       enter('sdk-prepare','build');
@@ -102,9 +110,12 @@ export async function executeApplication({manifest,request,environment,checkpoin
       await record('started',writes?'POSSIBLE':'NONE',before);
       signal.throwIfAborted();phase='execute';openWrite=writes;
       try {
-        await step.run(ctx);signal.throwIfAborted();
+        reported=undefined;
+        await step.run(writes?{...ctx,unconfirmed}:ctx);signal.throwIfAborted();
       } catch(error) {
-        await record(writes?'unknown':'failed',writes?'POSSIBLE':'NONE',before);phase='execute';throw error;
+        await record(writes?'unknown':'failed',writes?'POSSIBLE':'NONE',before);
+        if(writes && reported && error===reported.error && !signal.aborted)providerCode=reported.code;
+        phase='execute';throw error;
       }
       const after=writes?await step.probe(ctx):[];
       await record('succeeded',writes?'COMMITTED':'NONE',after);
@@ -124,7 +135,7 @@ export async function executeApplication({manifest,request,environment,checkpoin
     const recovery=retryable?'RETRY_AFTER_REVIEW':phase==='build' && !uncertain?'NEW_BUILD_REQUIRED':'RECONCILE_REQUIRED';
     const errorCode=phase==='setup'?'SDK_SETUP_INVALID':`SDK_${category}`;
     return validateResult({...base,status,checks:[],errorCode,diagnostics:{durationMs:now()-start,stages,
-      failedStep:current,category,effects:openWrite?'POSSIBLE':effects,recovery,retryable}},input);
+      failedStep:current,category,effects:openWrite?'POSSIBLE':effects,recovery,retryable,...(providerCode?{providerCode}:{})}},input);
   }
 }
 

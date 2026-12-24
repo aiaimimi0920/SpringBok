@@ -84,6 +84,13 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     const runs = await api(`https://api.github.com/repos/${c.applicationRepository}/actions/workflows/${workflowId}/runs?head_sha=${sourceSha}&event=workflow_dispatch&per_page=1`);
     return { blob, runs };
   }
+  async function preflightArtifact(runId,name) {
+    if (!positiveId(runId) || typeof name!=='string' || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(name)) fail('SBA_GITHUB_REQUEST_INVALID');
+    const result=await api(`https://api.github.com/repos/${c.applicationRepository}/actions/runs/${runId}/artifacts?name=${name}&per_page=2`);
+    if(result.total_count!==1 || !Array.isArray(result.artifacts) || result.artifacts.length!==1 ||
+      result.artifacts[0]?.name!==name || !positiveId(result.artifacts[0].id)) fail('SBA_GITHUB_RESPONSE_INVALID');
+    return result.artifacts[0];
+  }
   async function dispatchPreflight(rule,sourceSha,reserve) {
     const origin=`https://api.github.com/repos/${c.applicationRepository}`, ref=`sba-preflight-${sourceSha}`;
     if (!positiveId(rule.workflowId) || !shaPattern.test(sourceSha) || rule.repository.toLowerCase()!==c.applicationRepository.toLowerCase()) fail('SBA_GITHUB_REQUEST_INVALID');
@@ -217,5 +224,5 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     const { run } = await readRun(runId, request, manifest);
     return run.status === 'completed' && ['success','failure','cancelled','timed_out'].includes(run.conclusion);
   }
-  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatchPreflight, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun, runEnded });
+  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, preflightArtifact, dispatchPreflight, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun, runEnded });
 }

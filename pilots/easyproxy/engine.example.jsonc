@@ -1,0 +1,11 @@
+{
+  "name": "sba-ep-engine",
+  "main": "engine.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Supply EP_WORKER_READ_TOKEN as a separate read-only Worker secret.
+  "vars": {
+    "EP_TARGET": "{\"instanceId\":\"APPROVED_INSTANCE\",\"environment\":\"APPROVED_ENVIRONMENT\",\"configurationDigest\":\"CANONICAL_CONFIGURATION_SHA256\",\"inventoryDigest\":\"APPROVED_INVENTORY_SHA256\",\"accountId\":\"APPROVED_ACCOUNT\",\"workerName\":\"APPROVED_WORKER\",\"bucketName\":\"APPROVED_BUSINESS_BUCKET\"}"
+  }
+}

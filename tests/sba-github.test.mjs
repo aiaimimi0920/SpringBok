@@ -26,6 +26,15 @@ const run = title => ({ id: 30, workflow_id: 20, event: 'workflow_dispatch', hea
 const artifact = name => ({ id: 40, name, expired: false, size_in_bytes: 1000, digest: `sha256:${'c'.repeat(64)}`,
   workflow_run: { id: 30, repository_id: 10, head_repository_id: 10, head_sha: 'b'.repeat(40), head_branch: 'main' } });
 
+test('preflight artifact reads are scoped to the application run and exact name',async()=>{
+  const row=artifact('edge.mjs');
+  const {executor,calls}=client([json({total_count:1,artifacts:[row]}),json({total_count:2,artifacts:[row,row]})]);
+  assert.deepEqual(await executor.preflightArtifact(30,'edge.mjs'),row);
+  assert.equal(calls[0].url,'https://api.github.com/repos/example/sample/actions/runs/30/artifacts?name=edge.mjs&per_page=2');
+  await assert.rejects(executor.preflightArtifact(30,'edge.mjs'));
+  await assert.rejects(executor.preflightArtifact(30,'a&b'));assert.equal(calls.length,2);
+});
+
 test('configuration fixes repository, workflow, executor and reference before any HTTP', () => {
   for (const change of [c => { c.repository = 'https://evil.invalid/a'; }, c => { c.repositoryId = 0; },
     c => { c.workflowId = Number.MAX_SAFE_INTEGER + 1; }, c => { c.workflowPath = '../other.yml'; },

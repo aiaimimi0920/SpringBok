@@ -42,6 +42,10 @@ v3 `pipeline` 仅约束正式 deploy/update；未声明保持原协议。包含 
 
 `request.executionPlan` 包含 `buildKey`、`runId`、`artifacts`（按序的 id、sha256、size）、`skip` 及 `observationDigest`。更新可由独立业务绑定实时核对，只有版本、兼容性、静态字节及依赖均通过才跳过。data 没有缓存，只能实查同版有效业务数据或现场刷新。无绑定、首发、域名迁移均全量；绑定异常或核验漂移阻断。受信执行器在领证前经同源 OIDC 下载未跳过制品，每批最多 3 个独立模块，校验长度和摘要，仅传 `SBA_BUILD_DIR/module-<id>`。应用必须遵循计划、在写入锁内重新核对资源、串行写并验证最终状态，成功或已发布未验证回执还必须通过 `plan-applied` 和 `modules-verified`；更新仍须备份和数据保留检查。先更新固定执行器，再接入应用。
 
+#### EasyProxy 私有绑定示例
+
+仓库 `pilots/easyproxy/` 中的 `publisher.example.jsonc` 和 `engine.example.jsonc` 分别对应两个私有 Worker，不是控制面配置替换文件。默认无公开路由，示例占位值不可用于发布。只通过运维侧 Service Binding 送入独立构建的原始 `edge.mjs`，不得将发布器、其秘密或桶绑定暴露给应用。固定目标、批准提交、工作流 blob、首轮 run、构建合同和原始字节摘要均来自运维配置。制品只包含 ECH 代码；按实例实查脚本及绑定，不从代码摘要推断 D1、Pages、动态订阅、审计或 writer 状态。这个适配器不提供 `inspect` 或 `transfer`，不能用于自动恢复。离线核验：`node --test tests/sba-easyproxy.test.mjs tests/sba-sdk.test.mjs`。
+
 ## 下一层验证
 
 - 先测试各动作的请求、结果、退出码、超时、失败诊断和秘密不泄漏。

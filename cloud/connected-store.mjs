@@ -263,6 +263,26 @@ export class ConnectedDeployment extends SbaDeployment {
   recoverAuthorized(){throw new Error('connected recovery not authorized');}
 }
 export class DeploymentLocks extends DurableObject {
+  // A negative claim occupies only the old task ID, never a resource or a lane.
+  // Even an older claimant sees a conflicting identity. Omitting instanceId keeps
+  // this tombstone outside the successful instance's claim chain.
+  checkSupersession(owner, instanceId, parentTaskId, taskId, digest, scope, seal) {
+    ownerId(owner); connectedTaskId(instanceId); connectedTaskId(parentTaskId); connectedTaskId(taskId);
+    requireSba(taskId !== instanceId && taskId !== parentTaskId && /^[a-f0-9]{64}$/.test(digest) && typeof seal === 'boolean');
+    return this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const parent = JSON.parse(sql.exec('SELECT identity FROM deployment_claims WHERE task=?', parentTaskId).one().identity);
+      requireSba(parent.owner === owner && parent.taskId === parentTaskId && (parent.instanceId ?? parent.taskId) === instanceId &&
+        !parent.superseded && (scope === null || scope === parent.scope));
+      const identity = canonicalSba({ owner, taskId, superseded: { instanceId, parentTaskId, digest } });
+      const prior = sql.exec('SELECT identity FROM deployment_claims WHERE task=?', taskId).toArray()[0];
+      requireSba(!prior || prior.identity === identity);
+      availableLane(sql, owner, scope);
+      requirePlan(sql.exec('SELECT COUNT(*) AS n FROM deployment_claims').one().n + (prior ? 1 : 2) <= 4096, 'capacity-limit-reached');
+      if (seal && !prior) sql.exec('INSERT INTO deployment_claims VALUES(?,?)', taskId, identity);
+      return { sealed: seal || !!prior };
+    });
+  }
   checkDomainAvailability(owner,instance,origins) {
     ownerId(owner);connectedTaskId(instance.id);connectedTaskId(instance.previousTaskId);
     requireSba(Array.isArray(origins)&&origins.length>0&&origins.length<=8);

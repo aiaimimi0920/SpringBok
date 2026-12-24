@@ -25,6 +25,7 @@ import { cancellationIdentity, cancellationRecord, sameCancellation } from './de
 import { applicationSecretProfiles, saveApplicationSecrets, reserveApplicationSecrets, applicationCredential } from './application-secrets.mjs';
 import { retirementIndex, retirementRecord, retirementPlan, retireService, assertNotRetired } from './service-retirement.mjs';
 import { serviceObservation, observationPlan, recordObservation } from './service-observation.mjs';
+import { supersessionInput, checkSupersession, finishSupersession } from './update-supersession.mjs';
 
 // Keep legacy rows (no service summary) keyed by task. SQLite still scans the records,
 // but no unrelated plan, credentials metadata or preparation intent crosses the RPC boundary.
@@ -188,7 +189,8 @@ export class ConnectionVault extends DurableObject {
       this.ctx.storage.transactionSync(() => this.resourceGuard(owner));
       return servicePreviewDraft(this, owner, raw);
     }
-    const input=deploymentInput(raw);this.ctx.storage.transactionSync(()=>this.resourceGuard(owner));
+    const replacement = raw?.action === 'supersede' ? await supersessionInput(this, owner, raw) : null;
+    const input=deploymentInput(replacement?.input ?? raw);this.ctx.storage.transactionSync(()=>this.resourceGuard(owner));
     const {row:github,sealed}=this.activeConnection(input.github.id,input.github.revision);requireSba(github.provider==='github');
     const repository=applicationRepository(github,input.repository);
     if(preloadedApplication)requireSba(preloadedApplication.repository===repository&&preloadedApplication.sourceSha===input.sourceSha);
@@ -209,11 +211,13 @@ export class ConnectionVault extends DurableObject {
     const policy={...base,github:{...base.github,applicationRepository:repository},sourceSha:input.sourceSha,environment:input.environment,configuration,secretNames:manifest.secrets};
     sbaPolicy({...this.env,SBA_POLICY:JSON.stringify(policy)});
     const plan={application,policy,connections:{github:input.github,cloudflare:input.cloudflare},resources,configuration,...(automatic??{})};
+    if(replacement)plan.supersedes=replacement.supersedes;
     if(input.instance)plan.operation=await updateOperation(this,owner,input.instance,plan,input.domainMigration?Object.keys(input.domains):null);
     if(input.domainMigration)plan.operation.domainSelections=structuredClone(input.domains);
     if(manifest.pipeline) application.executionPlan=await modulePlan(this.env,plan);
     sbaRequest(plan.policy,'service-update-validation',manifest,plan.operation??null,application.executionPlan);
-    return {...plan,digest:await sbaDigest({application,policy,connections:plan.connections,resources,...(automatic?{accounts:plan.accounts,credentials:plan.credentials}:{}),...(plan.applicationSecrets?{applicationSecrets:plan.applicationSecrets}:{}),...(plan.operation?{operation:plan.operation}:{})})};
+    if(replacement)await checkSupersession(this,owner,plan,false);
+    return {...plan,digest:await sbaDigest({application,policy,connections:plan.connections,resources,...(automatic?{accounts:plan.accounts,credentials:plan.credentials}:{}),...(plan.applicationSecrets?{applicationSecrets:plan.applicationSecrets}:{}),...(plan.operation?{operation:plan.operation}:{}),...(replacement?{supersedes:plan.supersedes}:{})})};
   }
   deploymentGuard(owner){
     this.resourceGuard(owner);const sql=this.ctx.storage.sql,tables=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('connection_deployment_meta','connection_deployments')").toArray();
@@ -221,7 +225,8 @@ export class ConnectionVault extends DurableObject {
     else requireSba(tables.length===2&&sql.exec('SELECT version FROM connection_deployment_meta').toArray().length===1);
   }
   resourceCapacity() { return resourceCapacity(this.ctx.storage.sql); }
-  reserveDeployment(owner,taskId,plan){
+  async reserveDeployment(owner,taskId,plan){
+    if(plan.supersedes && !this.deploymentRecord(owner,taskId))await checkSupersession(this,owner,plan,true);
     connectedTaskId(taskId);return this.ctx.storage.transactionSync(()=>{
       this.deploymentGuard(owner);const sql=this.ctx.storage.sql,prior=sql.exec('SELECT record FROM connection_deployments WHERE task=?',taskId).toArray()[0];
       requireSba(!this.deploymentCancellation(owner,taskId));
@@ -233,7 +238,8 @@ export class ConnectionVault extends DurableObject {
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。
       const cloudflare=this.row(plan.connections.cloudflare.id);requireSba(cloudflare);record.accountId=JSON.parse(cloudflare.metadata).target;
       if(prior){const old=JSON.parse(prior.record);requireSba(old.digest===record.digest);return {...old,alreadyReserved:true};}
-      if(plan.operation){const source=plan.operation.action==='preview'?plan.operation.context.source:{instanceId:plan.operation.instanceId,taskId:plan.operation.previousTaskId};assertNotDeleting(this,owner,source.instanceId);requireSba(instanceRecords(sql,source.instanceId,true)[0]?.taskId===source.taskId);}
+      if(plan.supersedes)finishSupersession(this,owner,plan,record);
+      else if(plan.operation){const source=plan.operation.action==='preview'?plan.operation.context.source:{instanceId:plan.operation.instanceId,taskId:plan.operation.previousTaskId};assertNotDeleting(this,owner,source.instanceId);requireSba(instanceRecords(sql,source.instanceId,true)[0]?.taskId===source.taskId);}
       for(const ref of Object.values(plan.connections))this.activeConnection(ref.id,ref.revision);
       for(const row of Object.values(plan.resources)){if(plan.accounts&&row.provision)continue;const current=sql.exec('SELECT metadata FROM resources WHERE id=?',row.id).toArray()[0];requireSba(current&&JSON.parse(current.metadata).revision===row.revision);requirePlan(continuesInstance(plan)||Date.now()-row.checkedAt<=300000,'resource-listing-expired');}
       if(plan.credentials)record.credentials=plan.credentials;

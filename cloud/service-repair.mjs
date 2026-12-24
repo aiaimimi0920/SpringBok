@@ -73,6 +73,7 @@ export async function serviceRepairDraft(vault, owner, input) {
   const policy = { ...old.policy, sourceSha: input.sourceSha, secretNames: application.manifest.secrets,
     github: { ...base.github, applicationRepository: old.application.repository } };
   const plan = { ...old, connections, application, policy, operation, credentials };
+  delete plan.supersedes;
   sbaRequest(policy, 'dc-' + '0'.repeat(32), application.manifest, operation);
   return { ...plan, digest: await sbaDigest({ ...plan, digest: null }) };
 }

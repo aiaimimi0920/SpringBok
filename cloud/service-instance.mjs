@@ -20,9 +20,16 @@ export function serviceSummary(taskId, plan) {
 export async function updateOperation(vault, owner, instance, plan, selectedDomains = null) {
   connectedTaskId(instance.id); connectedTaskId(instance.previousTaskId);
   const index = await vault.deploymentIndex(owner), entries = serviceEntries(index, instance.id);
-  requireSba(entries.length && entries[0].taskId === instance.previousTaskId);
+  if (plan.supersedes) {
+    const pending = entries[0];
+    requireSba(!selectedDomains && pending?.taskId === plan.supersedes.taskId && pending.digest === plan.supersedes.digest &&
+      entries.filter(row => !row.supersededBy)[1]?.taskId === instance.previousTaskId);
+    requirePlan(plan.policy.sourceSha !== pending.service.application.sourceSha &&
+      compareVersions(plan.application.manifest.version, pending.service.application.version) > 0, 'version-not-newer');
+  } else requireSba(entries.length && entries[0].taskId === instance.previousTaskId);
   const stub = connectedStub(vault.env, instance.previousTaskId), bootstrap = await stub.bootstrap(owner), job = await stub.inspect(owner);
   requireSba(job && ['succeeded', 'deployed-unverified'].includes(job.status) && job.result?.status === job.status);
+  if (plan.supersedes) requireSba(job.status === 'succeeded');
   const old = bootstrap.plan;
   requireSba(!old.previewOf && (old.operation?.instanceId ?? instance.previousTaskId) === instance.id);
   requirePlan(plan.application.repository.toLowerCase() === old.application.repository.toLowerCase() &&

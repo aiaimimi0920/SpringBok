@@ -72,6 +72,8 @@ GitHub run、源码传输和许可阶段；源码上游仅补充 HTTP 状态与 
 | 看到的状态 | 可以做什么 | 不能据此推断什么 |
 | --- | --- | --- |
 | `preparation-unconfirmed` 且 `canResume` | 管理站或管理 API 可申请 `resume-plan`，核对后再 `resume-submit` | 尚未初始化不等于账号空闲，也不保证可以继续创建资源 |
+| `preparation-unconfirmed` 且 `canSupersede` | 如需跳过未启动的升级，申请[替换计划](management-api.md)，核对成功基线和新提交 | 不是取消任意任务的权限。若已出现 `superseding: true`，先查实例头；仍是原任务时可重新核对替换计划，不能恢复旧版本 |
+| `superseded` | 按 `supersededBy` 查询后续任务及回执 | 旧任务没有执行，也不证明后续任务已成功 |
 | `dispatch-unknown`，没有 run ID | 对原任务调用 `reconcile`，查找唯一匹配的运行 | 没收到派发响应不等于 GitHub 没有收到请求 |
 | `canRestart` | 申请 `restart-plan`，待服务端核对 GitHub 终态后再决定是否确认 | 按钮可见不证明运行已结束，更不是重跑已执行任务的许可 |
 | 已发放许可或已有结果 | 核对原运行、认证回执与实际资源；符合条件时另行审阅验证或修复计划 | `unknown`、超时或 CI 失败都不能证明没有副作用 |

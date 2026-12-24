@@ -8,6 +8,7 @@ import { canVerifyService, verificationState } from './service-verification.mjs'
 import { repairEnabled, repairableJob } from './service-repair.mjs';
 import { recoveryEnabled } from './service-recovery.mjs';
 import { recoverablePreparation } from './preparation-recovery.mjs';
+import { supersedableUpdate } from './update-supersession.mjs';
 import { canRestartUpdate } from './unstarted-update-recovery.mjs';
 import { completedPreview } from './service-preview.mjs';
 import { repairedCleanup } from '../src/sba/cleanup-repair.mjs';
@@ -49,8 +50,15 @@ export async function serviceState(env, vault, owner, input) {
   connectedTaskId(input.instanceId);
   const { entries } = lookup; requireSba(entries.length);
   const latest = entries[0], { publicState: record, bundle } = await connectedStateBundle(env, owner, latest.taskId, input.reconcile, latest);
-  const history = entries.map(entry => ({ taskId: entry.taskId, createdAt: entry.createdAt, action: entry.service?.action ?? 'deploy', application: entry.service?.application ?? null }));
-  if (record.status === 'preparation-unconfirmed') return { ...record, instance: latest.service ?? { id: input.instanceId }, history, canUpdate: false, canResume: connectedEnabled(env) && recoverablePreparation(latest) && await connectedStub(env, latest.taskId).uninitialized() };
+  const history = entries.map(entry => ({ taskId: entry.taskId, createdAt: entry.createdAt, action: entry.service?.action ?? 'deploy', application: entry.service?.application ?? null,
+    ...(entry.supersededBy ? { supersededBy: entry.supersededBy, supersededAt: entry.supersededAt } : {}),
+    ...(entry.supersedes ? { supersedes: entry.supersedes.taskId } : {}) }));
+  if (record.status === 'preparation-unconfirmed') {
+    const pending = connectedEnabled(env) && !lookup.retirement && !lookup.deletion && await connectedStub(env, latest.taskId).uninitialized();
+    return { ...record, instance: latest.service ?? { id: input.instanceId }, history, canUpdate: false,
+      canResume: pending && recoverablePreparation(latest), canSupersede: pending && supersedableUpdate(latest),
+      ...(latest.superseding ? { superseding: true } : {}) };
+  }
   const { plan } = bundle.record;
   const verification = await verificationState(env, owner, latest.taskId, input.reconcile, bundle.verification);
   const terminal = ['succeeded', 'deployed-unverified'].includes(record.job?.status), previewInstance = !!plan.previewOf;

@@ -71,11 +71,12 @@ if (services.length) {
 
 `GET /deployments/services` 返回实例索引。对选中的 `id` 调用 `POST /deployments/service-state`，传 `{instanceId: id, reconcile: false}`。`history` 只列任务摘要；查看某次任务的详情用 `POST /deployments/state` 传 `{taskId}`。导入实例可以没有 taskId，不能把实例 ID 当作任意一次更新的任务 ID。
 
-以下操作都用 POST。计划和确认须使用同一授权，在两分钟内核对目标、资源、版本和风险。`canResume`、`canRestart` 只表示可以申请核验，不保证计划通过。见[排错指南](validation.md)。
+以下操作都用 POST。计划和确认须使用同一授权，在两分钟内核对目标、资源、版本和风险。`canResume`、`canRestart`、`canSupersede` 只表示可以申请核验，不保证计划通过。见[排错指南](validation.md)。
 
 | 路径 | 输入和确认 |
 | --- | --- |
 | /deployments/plan | 隔离预升级 `{action:'rehearse', instanceId, previousTaskId, sourceSha, environment}`；清理预览 `{action:'destroy-preview', instanceId, previousTaskId}`；修复 `{action:'repair', instanceId, previousTaskId, sourceSha, repairId}` |
+| /deployments/plan | 替换未启动的升级 `{action:'supersede', instanceId, previousTaskId, sourceSha}`。`previousTaskId` 是要跳过的当前任务，`sourceSha` 是最终版本的 40 位小写提交 SHA。仅限管理授权。 |
 | /deployments/submit | 仅回传 `taskId, draft, plan, expiresAt, confirmation`，不传 executionEnabled |
 | /deployments/resume-plan、/deployments/resume-submit | `{taskId}` 查询未初始化的原准备记录；审阅后去掉 `instance`，回传 `taskId, digest, expiresAt, confirmation` |
 | /deployments/restart-plan、/deployments/restart-submit | `{taskId}` 核实未领许可且首次 run 终态失败；去掉 `instance`，比 resume 多回传 `runId`。管理授权也可处理符合条件的预览、清理预览、修复；最多三次重派 |
@@ -87,6 +88,12 @@ if (services.length) {
 | /deployments/retire-plan、/deployments/retire-submit | 同上四个确认字段，计划输入 `{instanceId, previousTaskId}`；退役不是云删除 |
 | /deployments/delete-plan、/deployments/delete-submit | `{instanceId, previousTaskId}`，导入实例的 previousTaskId 为 null；上述四个确认字段还必须加布尔 `acceptUnverifiedReferences`，只有明确接受未核实引用风险时才传 true |
 | /deployments/delete-reconcile | `{instanceId, operationId}`，只读核对云端，不再次发出删除 |
+
+### 跳过未执行的中间版本
+
+普通升级可以直接选择更高版本。如果中间版本已经登记且 `service-state` 返回 `canSupersede: true`，可用管理站的“替换升级”或上述 `supersede` 计划。确认前核对 `plan.supersedes` 的 `taskId`、`digest`、`application`，以及 `plan.operation.previousTaskId` 指向的实际成功任务。两者不应相同。检查新版本、预检、资源和配置，再按标准 `submit` 确认。不要先恢复中间版本。
+
+新计划仍执行 `update`。旧任务的 `state` 返回 `status: 'superseded'`、`job: null`、`supersededBy` 和 `supersededAt`（毫秒）；`history` 中新任务的 `supersedes` 是旧任务 ID。被替换不等于新版本部署成功，须核对新任务的认证回执。详见[生命周期](lifecycle.md)。
 
 ## 目录、加入和历史
 

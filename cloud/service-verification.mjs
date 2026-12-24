@@ -33,6 +33,7 @@ export async function startServiceVerification(env, vault, owner, input) {
   const policy = sbaPolicy({ ...env, SBA_POLICY: JSON.stringify({ ...plan.policy,
     github: { ...current.github, applicationRepository: plan.policy.github.applicationRepository }, runnerOrigin: current.runnerOrigin }) });
   const verificationPlan = { ...plan, policy, operation, verificationOf: input.previousTaskId };
+  delete verificationPlan.supersedes;
   // Validate the new executor and exact-release request before consuming the
   // parent's single reservation. Existing children keep their original policy.
   sbaRequest(policy, 'dc-' + '0'.repeat(32), plan.application.manifest, operation);

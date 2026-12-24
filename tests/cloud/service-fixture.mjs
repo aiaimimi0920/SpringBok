@@ -24,14 +24,15 @@ export async function serviceFixture(overrides={}) {
         tree: state.missingSba.has(repository) ? [] : [{ path: '.sba', type: 'tree', mode: '040000', sha: '2'.repeat(40) }] });
       if (suffix.startsWith('/git/')) {
         const requested = suffix.split('/').at(-1), updated = requested === updatedSha || ['5', '6', '7', '8'].some(char => requested === char.repeat(40));
-        const root = (updated ? '5' : '1').repeat(40), directory = (updated ? '6' : '2').repeat(40), manifestBlob = (updated ? '7' : '3').repeat(40), declarationBlob = (updated ? '8' : '4').repeat(40);
+        const final = state.finalVersion && ['9', 'd', 'e', 'f'].some(char => requested === char.repeat(40));
+        const [root, directory, manifestBlob, declarationBlob] = [...(final ? 'def4' : updated ? '5678' : '1234')].map(char => char.repeat(40));
         if (suffix.startsWith('/git/commits/')) return Response.json({ sha: requested, tree: { sha: root } });
         if (suffix === '/git/trees/' + root) return Response.json({ sha: root, truncated: false, tree: state.missingSba.has(repository) ? [] : [{ path: '.sba', type: 'tree', mode: '040000', sha: directory }] });
         if (suffix === '/git/trees/' + directory) return Response.json({ sha: directory, truncated: false, tree: [
           { path: 'manifest.json', type: 'blob', mode: state.invalidSba.has(repository) ? '120000' : '100644', sha: manifestBlob },
           { path: 'deployment.json', type: 'blob', mode: '100644', sha: declarationBlob },
         ] });
-        const app = { ...manifest, version: updated ? (state.updateVersion ?? '2.0.0') : '1.0.0', ...(repository === 'owner/second' ? { id: 'second-app', name: '第二个服务' } : {}),
+        const app = { ...manifest, version: final ? state.finalVersion : updated ? (state.updateVersion ?? '2.0.0') : '1.0.0', ...(repository === 'owner/second' ? { id: 'second-app', name: '第二个服务' } : {}),
           actions: { ...manifest.actions, update: { timeoutSeconds: 120 } }, ...state.manifestOverride };
         const declaration = structuredClone(state.declaration);
         if (repository === 'owner/second') { declaration.fields.push({ path: ['region'], label: '区域', type: 'text', required: true }); declaration.defaults.region = 'test-region'; }

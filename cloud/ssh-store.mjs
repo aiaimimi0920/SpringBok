@@ -5,6 +5,7 @@ import { openToken, sealToken } from './connections-crypto.mjs';
 import { initialize, hostRow, hosts, changeHost, unlock } from './ssh-connections.mjs';
 import { profiles, checkedFiles } from './ssh-profiles.mjs';
 import { executeSsh } from './ssh-client.mjs';
+import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
 
 const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
@@ -12,11 +13,16 @@ const active = ['queued', 'running', 'executing'];
 const apiAction = action => ['verify-api','rotate-api'].includes(action);
 const row = (sql, id) => sql.exec('SELECT * FROM ssh_tasks WHERE id=?', id).toArray()[0];
 const busy = sql => sql.exec("SELECT * FROM ssh_tasks WHERE status IN ('queued','running','executing') LIMIT 1").toArray()[0];
-function select(sql, env, draft) {
-  exact(draft, ['connection','project','action','image','port','app','taskId']);
+function select(sql, env, draft, preview = false) {
+  const versioned = Object.hasOwn(draft, 'release');
+  exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : [])]);
   const { connection, project, action, image, port, app, taskId } = draft;
+  if (versioned) {
+    need(app === 'gateway-standalone' && ['install','update'].includes(action));
+    checkRelease(draft.release);
+  }
   need(isUuid(taskId) && typeof project === 'string' && /^sb-[a-z][a-z0-9-]{0,30}$/.test(project));
-  need(Number.isInteger(port) && port >= 1024 && port <= 65535 && digest(image));
+  need(Number.isInteger(port) && port >= 1024 && port <= 65535 && (versioned && preview ? image === null : digest(image)));
   const host = hostRow(sql, connection), profile = profiles(env).find(p => p.id === app);
   need(host.meta.status === 'ready' && profile && !row(sql, taskId));
   const key = slot(draft);
@@ -34,10 +40,11 @@ function select(sql, env, draft) {
     else need(['verify','restart'].includes(action) && image === prior.image);
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
+    ...(versioned ? { release: draft.release } : {}),
     instance: prior?.instance ?? taskId, previous: prior?.image ?? null, head: prior?.taskId ?? null, latest: last?.id ?? null };
 }
 const draftOf = p => ({ connection: p.connection, project: p.project, action: p.action,
-  image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId });
+  image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId, ...(p.release ? { release:p.release } : {}) });
 function validateSecrets(plan, credentials) {
   if (plan.profile.id !== 'gateway-standalone' || !['install','rotate-api'].includes(plan.action)) return need(credentials === null);
   exact(credentials, plan.action === 'install' ? ['management','apiKey'] : ['apiKey']);
@@ -64,17 +71,44 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       (SELECT MAX(rowid) FROM ssh_tasks WHERE status='healthy' GROUP BY slot)`)) {
       const images = sql.exec(`SELECT DISTINCT json_extract(plan,'$.image') AS image FROM ssh_tasks
         WHERE slot=? AND status='healthy' ORDER BY rowid DESC LIMIT 32`, head.slot).toArray().map(r => r.image);
-      instances.push({ ...JSON.parse(head.plan), images });
+      const versions = {};
+      for (const r of sql.exec(`SELECT json_extract(plan,'$.image') AS image, json_extract(plan,'$.release.tag') AS tag,
+        max(rowid) FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.release.tag') IS NOT NULL
+        GROUP BY image ORDER BY max(rowid) DESC LIMIT 32`, head.slot)) versions[r.image] = r.tag;
+      instances.push({ ...JSON.parse(head.plan), images, versions });
     }
     return { hosts: hosts(sql), profiles: profiles(vault.env), instances,
       tasks: tasks.map(r => ({ ...r, plan: JSON.parse(r.plan) })) };
   }
   if (['generate','add','disable','verify','rotate'].includes(op)) return changeHost(vault, owner, sql, op, input, execute);
+  if (op === 'releases') {
+    exact(input, ['head']);
+    if (input.head === null) return { releases: await gatewayReleases(), current: null };
+    need(isUuid(input.head));
+    const prior = JSON.parse(row(sql, input.head).plan);
+    const draft = { connection:prior.connection, project:prior.project, port:prior.port, image:prior.image,
+      app:'gateway-standalone', action:'verify', taskId:crypto.randomUUID() };
+    const plan = select(sql, vault.env, draft);
+    need(plan.head === input.head);
+    const releases = await gatewayReleases();
+    need(same(select(sql, vault.env, draft), plan));
+    const host = hostRow(sql, plan.connection);
+    const result = await execute(host.meta, await unlock(vault, owner, host), { mode:'version', plan });
+    need(result.status === 'ready' && same(select(sql, vault.env, draft), plan));
+    const current = releases.find(r => r.tag === result.tag && r.commit === result.commit)?.tag ?? null;
+    return { releases, current };
+  }
   if (op === 'preview') {
-    const plan = select(sql, vault.env, input), host = hostRow(sql, plan.connection);
-    const result = await execute(host.meta, await unlock(vault, owner, host), { mode: 'inspect', plan });
-    need(result.status === 'ready' && same(select(sql, vault.env, input), plan));
-    return plan;
+    const plan = select(sql, vault.env, input, true);
+    if (plan.release) {
+      await verifyRelease(plan.release);
+      need(same(select(sql, vault.env, input, true), plan));
+    }
+    const host = hostRow(sql, plan.connection);
+    const mode = plan.release ? 'resolve' : 'inspect';
+    const result = await execute(host.meta, await unlock(vault, owner, host), { mode, plan });
+    need(result.status === 'ready' && same(select(sql, vault.env, input, true), plan));
+    return plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
   }
   if (op === 'submit') {
     const { plan, credentials, expiresAt } = input;

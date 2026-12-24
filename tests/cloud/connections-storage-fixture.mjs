@@ -46,6 +46,11 @@ export class ConnectionVault extends Vault {
     if (!!host.iap !== !!key.serviceAccount || key.serviceAccount?.private_key_id === 'b'.repeat(40)) throw new Error('identity');
     if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
     if (['probe','inspect'].includes(mode)) return { status:'ready' };
+    if (mode === 'version') return { status:'ready', tag:'V1.2.0', commit:'a'.repeat(40) };
+    if (mode === 'resolve') {
+      if (plan.image !== null || !plan.release) throw new Error('ambiguous');
+      return { status:'ready', image:plan.project === 'sb-malformed' ? 'latest' : 'sha256:'+'5'.repeat(64) };
+    }
     if (mode === 'apply') {
       if (plan.action === 'rotate-api' && (!credentials?.apiKey || Object.keys(credentials).length !== 1 || files !== null)) throw new Error('payload');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY)');

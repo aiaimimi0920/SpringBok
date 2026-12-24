@@ -71,6 +71,57 @@ export function validateRequest(value, manifest) {
   return structuredClone(value);
 }
 
+const duration = ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 3600000;
+const categories = ['BUILD_FAILURE', 'DEPENDENCY_FAILURE', 'RESOURCE_BUSY', 'LOCK_UNCONFIRMED',
+  'PROVIDER_FAILURE', 'WRITE_ROLLED_BACK', 'WRITE_UNCONFIRMED', 'VERIFICATION_FAILURE', 'EXECUTION_UNCONFIRMED'];
+const recoveries = ['NEW_BUILD_REQUIRED', 'RECONCILE_REQUIRED', 'RETRY_AFTER_REVIEW', 'MANUAL_REVIEW'];
+
+// Application observations are not authorization to replay a stage or transfer a lock.
+function validateDiagnostics({ diagnostics: d, schemaVersion, status, errorCode }) {
+  const classification = ['category', 'effects', 'retryable', 'recovery'];
+  exact(d, [], ['failedStep', 'providerStatus', 'providerCode', 'durationMs',
+    ...(schemaVersion === 3 ? ['stages', ...classification] : [])]);
+  const invalid = () => fail('invalid diagnostics');
+  if (!Object.keys(d).length) invalid();
+  if (Object.hasOwn(d, 'failedStep') && !identifier(d.failedStep)) invalid();
+  if (Object.hasOwn(d, 'providerStatus') && (!Number.isSafeInteger(d.providerStatus) || d.providerStatus < 100 || d.providerStatus > 599)) invalid();
+  if (Object.hasOwn(d, 'providerCode') && !((Number.isSafeInteger(d.providerCode) && d.providerCode >= 0 && d.providerCode <= 999999999) || (typeof d.providerCode === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(d.providerCode)))) invalid();
+  if (Object.hasOwn(d, 'durationMs') && !duration(d.durationMs)) invalid();
+
+  let fault, effects = 'NONE';
+  if (Object.hasOwn(d, 'stages')) {
+    if (!Array.isArray(d.stages) || !d.stages.length || d.stages.length > 32) invalid();
+    const seen = new Set();
+    let elapsed = 0;
+    for (const row of d.stages) {
+      exact(row, ['id', 'status', 'effects', 'durationMs']);
+      if (!identifier(row.id) || seen.has(row.id) || !duration(row.durationMs) ||
+          !['succeeded', 'failed', 'unknown', 'skipped'].includes(row.status) ||
+          !['NONE', 'COMMITTED', 'POSSIBLE'].includes(row.effects)) invalid();
+      seen.add(row.id);
+      elapsed += row.durationMs;
+      if (row.status === 'skipped') {
+        if (row.durationMs !== 0 || row.effects !== 'NONE') invalid();
+        continue;
+      }
+      if (fault || (row.effects === 'POSSIBLE' && row.status !== 'unknown')) invalid();
+      if (row.effects !== 'NONE') effects = row.effects;
+      if (row.status !== 'succeeded') fault = row;
+    }
+    if (elapsed > (d.durationMs ?? 3600000) || (fault && (status !== fault.status || d.failedStep !== fault.id)) ||
+        (!fault && (d.failedStep || ['failed', 'unknown'].includes(status)))) invalid();
+  }
+  if (!classification.some(key => Object.hasOwn(d, key))) return;
+  if (!['failed', 'unknown'].includes(status) || !errorCode || !d.failedStep || !categories.includes(d.category) ||
+      !['NONE', 'COMMITTED', 'POSSIBLE'].includes(d.effects) || !recoveries.includes(d.recovery) ||
+      typeof d.retryable !== 'boolean' || (fault && effects !== d.effects)) invalid();
+  if ((status === 'unknown' || d.effects === 'POSSIBLE') &&
+      (status !== 'unknown' || !['RECONCILE_REQUIRED', 'MANUAL_REVIEW'].includes(d.recovery))) invalid();
+  if (d.category === 'WRITE_UNCONFIRMED' && d.effects !== 'POSSIBLE') invalid();
+  if (d.retryable !== (d.recovery === 'RETRY_AFTER_REVIEW') ||
+      (d.retryable && (status !== 'failed' || d.effects !== 'NONE'))) invalid();
+}
+
 export function validateResult(value, request) {
   exact(value, ['schemaVersion', 'taskId', 'action', 'sourceSha', 'applicationVersion', 'status', 'checks'], ['errorCode', 'diagnostics', ...(previewAction(request.action) || repairedPreview(request) || repairedCleanup(request) ? ['lifecycle'] : [])]);
   for (const key of ['schemaVersion', 'taskId', 'action', 'sourceSha', 'applicationVersion']) {
@@ -82,22 +133,14 @@ export function validateResult(value, request) {
   for (const check of value.checks) {
     exact(check, ['id', 'passed'], ['durationMs']);
     if (!identifier(check.id) || typeof check.passed !== 'boolean') fail('invalid check');
-    if (Object.hasOwn(check, 'durationMs') && (!Number.isSafeInteger(check.durationMs) || check.durationMs < 0 || check.durationMs > 3600000)) fail('invalid check duration');
+    if (Object.hasOwn(check, 'durationMs') && !duration(check.durationMs)) fail('invalid check duration');
   }
   if (value.status === 'succeeded' && (!value.checks.length || value.checks.some(check => !check.passed))) fail('success requires passing application checks');
   if (request.schemaVersion === 3 && request.action === 'update' && ['succeeded', 'deployed-unverified'].includes(value.status)) {
     for (const id of ['backup-created', 'data-preserved']) if (!value.checks.some(check => check.id === id && check.passed)) fail('update requires backup and data preservation checks');
   }
   if (Object.hasOwn(value, 'errorCode') && (typeof value.errorCode !== 'string' || !/^[A-Z][A-Z0-9_]{1,79}$/.test(value.errorCode))) fail('invalid error code');
-  if (Object.hasOwn(value, 'diagnostics')) {
-    const d = value.diagnostics;
-    exact(d, [], ['failedStep', 'providerStatus', 'providerCode', 'durationMs']);
-    if (!Object.keys(d).length) fail('invalid diagnostics');
-    if (Object.hasOwn(d, 'failedStep') && !identifier(d.failedStep)) fail('invalid diagnostics');
-    if (Object.hasOwn(d, 'providerStatus') && (!Number.isSafeInteger(d.providerStatus) || d.providerStatus < 100 || d.providerStatus > 599)) fail('invalid diagnostics');
-    if (Object.hasOwn(d, 'providerCode') && !((Number.isSafeInteger(d.providerCode) && d.providerCode >= 0 && d.providerCode <= 999999999) || (typeof d.providerCode === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(d.providerCode)))) fail('invalid diagnostics');
-    if (Object.hasOwn(d, 'durationMs') && (!Number.isSafeInteger(d.durationMs) || d.durationMs < 0 || d.durationMs > 3600000)) fail('invalid diagnostics');
-  }
+  if (Object.hasOwn(value, 'diagnostics')) validateDiagnostics(value);
   if (previewAction(request.action)) validatePreviewResult(value, request);
   if (request.action === 'repair') validateRepairResult(value, request);
   return structuredClone(value);

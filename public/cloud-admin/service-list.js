@@ -20,6 +20,29 @@ export function createServiceList(page) {
     details.addEventListener('toggle', () => { if (details.isConnected) details.open ? statistics.add(key) : statistics.delete(key); });
     return details;
   }
+  function appendDiagnostics(panel, key, result, label) {
+    const d = result?.diagnostics;
+    if (!d) return;
+    const data = element('dl');
+    const effects = { NONE: '无写入', COMMITTED: '已写入', POSSIBLE: '可能已写入' };
+    const states = { succeeded: '成功', failed: '失败', unknown: '未确认', skipped: '跳过' };
+    const recovery = { NEW_BUILD_REQUIRED: '需重新构建', RECONCILE_REQUIRED: '需核对现场',
+      RETRY_AFTER_REVIEW: '审核后评估重试', MANUAL_REVIEW: '需人工核查' };
+    const add = (name, value) => data.append(element('dt', name), element('dd', String(value)));
+    if (d.durationMs !== undefined) add('执行耗时', `${d.durationMs} ms`);
+    if (d.failedStep) add('异常阶段', d.failedStep);
+    if (d.category) {
+      add('故障分类', d.category);
+      add('应用报告', effects[d.effects]);
+      add('恢复建议', recovery[d.recovery]);
+    }
+    if (d.providerStatus !== undefined) add('HTTP 状态', d.providerStatus);
+    if (d.providerCode !== undefined) add('供应商代码', d.providerCode);
+    for (const stage of d.stages ?? []) {
+      add(stage.id, `${states[stage.status]} · ${effects[stage.effects]} · ${stage.durationMs} ms`);
+    }
+    panel.append(fold(key, label + (d.stages ? ` · ${d.stages.length} 阶段` : ''), data));
+  }
   function renderInstances() {
     const active = document.activeElement?.dataset.focusKey;
     const mainEl = document.querySelector('main'), scroll = mainEl?.scrollTop ?? 0;
@@ -121,6 +144,7 @@ export function createServiceList(page) {
         const info = element('dl');
         for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
         detailPanel.append(info);
+        appendDiagnostics(detailPanel, id + '/diagnostics', state?.job?.result, '执行诊断');
         if (state?.observation) {
           const observed = state.observation, proof = element('dl');
           for (const [name, value] of [['现场核对时间', new Date(observed.observedAt).toLocaleString()], ['关联目标', `v${observed.requestedVersion} · ${observed.requestedSourceSha}`],
@@ -132,6 +156,7 @@ export function createServiceList(page) {
           for(const [name,value] of [['部署结果',statusText(status)],['可用性验证',verified.status==='succeeded'?'通过':statusText(verified.status)],['验证任务',verified.taskId],['验证提交时间',new Date(verified.createdAt).toLocaleString()]])proof.append(element('dt',name),element('dd',value));
           const verifyPre = element('pre',JSON.stringify(verified.job?.result??{status:verified.status,errorCode:verified.errorCode??null},null,2)); verifyPre.dataset.scrollKey = id + '/verify-pre';
           detailPanel.append(proof,fold(id+'/verification','验证回执',verifyPre));
+          appendDiagnostics(detailPanel, id + '/verify-diagnostics', verified.job?.result, '验证诊断');
           if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/[0-9]+$/.test(verified.runUrl??'')){const link=focusKey(element('a','验证记录'),id+'/verify-run');link.href=verified.runUrl;link.target='_blank';link.rel='noopener noreferrer';detailPanel.append(link);}
         }
         if (state?.status === 'imported') detailPanel.append(importedDetails(state));
@@ -162,7 +187,9 @@ export function createServiceList(page) {
             catch (error) { if (current(version)) notice(error.message, 'error'); }
             finally { button.disabled = false; }
           });
-          itemRow.append(button, output); records.append(itemRow);
+          itemRow.append(button);
+          appendDiagnostics(itemRow, id + '/history-diagnostics/' + item.taskId, cached?.job?.result, '历史诊断');
+          itemRow.append(output); records.append(itemRow);
         }
         if (state?.status !== 'imported') detailPanel.append(fold(id + '/history', '执行记录 · ' + (state?.history?.length ?? 0), records));
         const result = element('pre', JSON.stringify(state?.deletion ?? (state?.status === 'imported' ? state.provenance : state?.job?.result ?? { status, errorCode: state?.errorCode ?? state?.job?.errorCode ?? null }), null, 2));

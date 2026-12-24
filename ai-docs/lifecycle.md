@@ -27,12 +27,45 @@ update、preview、repair 必须比 previous 版本更高且 SHA 不同。verify
 | status | succeeded / deployed-unverified / failed / unknown |
 | checks | 最多 30 个唯一 `{id, passed, durationMs?}`；id 为小写标识，passed 为布尔值，可选 `durationMs` 为 `0..3600000` 毫秒整数 |
 | errorCode | 可选安全错误码，匹配 `[A-Z][A-Z0-9_]{1,79}`；不得添加原异常文本 |
-| diagnostics | 可选无秘密结构化诊断对象，仅允许 `failedStep`（小写标识）、`providerStatus`（`100..599` HTTP 状态码）、`providerCode`（`0..999999999` 整数或 `[A-Z][A-Z0-9_]{1,63}` 符号码）与 `durationMs`（`0..3600000`）中的至少一项；严禁写入自由文本、堆栈或凭据 |
+| diagnostics | 可选非空对象。基础字段为 `failedStep`（小写标识）、`providerStatus`（`100..599` HTTP 状态码）、`providerCode`（`0..999999999` 整数或 `[A-Z][A-Z0-9_]{1,63}` 符号码）、`durationMs`（`0..3600000` 毫秒整数）；v3 还可按下文上报阶段和分类。禁止自由文本、堆栈、凭据或用标识符编码私有数据 |
 | lifecycle | 仅预升级动作、显式修复预升级副本或其清理可用；清理恢复包括写前失败及满足下文 resumeCleanup 条件的部分清理，不是任意 UNKNOWN 重试 |
 
 succeeded 必须至少一项检查且全部为 true。退出码 0 并不能单独证明成功；非零、缺失、身份不符或格式错误均不能接受为成功。deployed-unverified 不等于业务验收通过，verify 和 repair 不允许该状态。
 
 failed 用于能确定失败边界的情况；有写入且结果不确定应为 unknown。unknown 不自动重放，原回执保持不可变。
+
+### v3 执行诊断
+
+以下是 ResultPath 的**局部字段**示例。先升级控制面和固定执行器，再让应用发送新字段；旧校验器会拒绝未知字段。未上报时间线和总耗时的 v3 应用，由新执行器在合同范围内补记入口调用耗时，不包含排队、checkout 和回执上传。没有内部阶段数据时不推算分段时间。
+
+```json
+{
+  "status": "unknown",
+  "errorCode": "DATABASE_WRITE_UNKNOWN",
+  "diagnostics": {
+    "durationMs": 900,
+    "failedStep": "data-sync",
+    "category": "WRITE_UNCONFIRMED",
+    "effects": "POSSIBLE",
+    "retryable": false,
+    "recovery": "RECONCILE_REQUIRED",
+    "stages": [
+      {"id":"runtime-build","status":"succeeded","effects":"NONE","durationMs":500},
+      {"id":"edge-publish","status":"succeeded","effects":"COMMITTED","durationMs":250},
+      {"id":"data-sync","status":"unknown","effects":"POSSIBLE","durationMs":120},
+      {"id":"public-verify","status":"skipped","effects":"NONE","durationMs":0}
+    ]
+  }
+}
+```
+
+- `stages` 可选，按执行顺序列出 1–32 个串行阶段，每项只含示例中四个必填字段。`id` 唯一，匹配 `[a-z][a-z0-9-]{1,62}`。`durationMs` 为非负整数，合计不超过总耗时（未给总耗时则为 3600000 ms）。并行工作合为一个计时阶段，不重复累计。
+- 阶段 `status` 为 `succeeded`、`failed`、`unknown` 或 `skipped`。跳过必须为 `NONE`、0 ms。失败或未确认只能有一个，之后只能跳过；该阶段必须和结果状态、`failedStep` 对应。成功或已部署未验证的时间线不能有异常阶段。
+- 阶段 `effects` 描述外部写入：`NONE` 无写入或已确认回滚，`COMMITTED` 已写入，`POSSIBLE` 可能写入（限 unknown）。分类中的 `effects` 覆盖整个动作，按 `POSSIBLE`、`COMMITTED`、`NONE` 优先级汇总，不能只看最后一步。
+- 分类可选，限 failed / unknown，必须提供顶层 `errorCode`、`diagnostics.failedStep` 及全部四项 `category`、`effects`、`retryable`、`recovery`。`category` 可为 `BUILD_FAILURE`、`DEPENDENCY_FAILURE`、`RESOURCE_BUSY`、`LOCK_UNCONFIRMED`、`PROVIDER_FAILURE`、`WRITE_ROLLED_BACK`、`WRITE_UNCONFIRMED`（必须为 POSSIBLE）、`VERIFICATION_FAILURE`、`EXECUTION_UNCONFIRMED`。
+- `recovery` 为 `NEW_BUILD_REQUIRED`、`RECONCILE_REQUIRED`、`MANUAL_REVIEW` 或 `RETRY_AFTER_REVIEW`。unknown 仅允许核对或人工审查。布尔 `retryable` 仅在 `RETRY_AFTER_REVIEW` 时为 true，且必须是 failed + NONE。所有建议都不是执行许可。
+
+控制面保留认证回执中的 `job.result.diagnostics`，服务详情展示执行、验证和历史诊断。回执证明报告来源，不证明业务资源状态。执行器超时、结果非法或退出码冲突时按可能写入处理，不采信缺损阶段；Runner 丢失且没有回执时不能据此恢复进度。这里的时间线不是实时检查点，不触发解锁、重试或续跑。
 
 连接部署若仅因 `SBA_TASK_DEADLINE` 被控制面标为 unknown，且已领取执行许可但尚无应用
 结果，核对时仍可读取原 run 的结果产物。必须通过原 run/attempt、固定 executor、任务与

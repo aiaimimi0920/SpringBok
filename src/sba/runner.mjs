@@ -180,6 +180,8 @@ const unknown = (request, errorCode) => ({
   schemaVersion: request.schemaVersion, taskId: request.taskId, action: request.action,
   sourceSha: request.sourceSha, applicationVersion: request.applicationVersion,
   status: 'unknown', checks: [], errorCode,
+  ...(request.schemaVersion === 3 ? { diagnostics: { failedStep: 'application-execution',
+    category: 'EXECUTION_UNCONFIRMED', effects: 'POSSIBLE', retryable: false, recovery: 'RECONCILE_REQUIRED' } } : {}),
 });
 
 export async function readExecutionResult(path, request, execution) {
@@ -207,11 +209,18 @@ export async function executeCheckout({ checkout, request, tempRoot, environment
   const childEnvironment = applicationEnvironment(environment, checked.manifest, directory, checked.input);
   await writeFile(requestPath, JSON.stringify(checked.input), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   let execution;
+  const started = performance.now();
   try {
     execution = await invoke({ ...checked, requestPath, resultPath, environment: childEnvironment,
       timeoutSeconds: checked.manifest.actions[checked.input.action].timeoutSeconds });
   } catch { execution = { exitCode: null, timedOut: false }; }
+  const elapsed = Math.round(performance.now() - started);
   const result = await readExecutionResult(resultPath, checked.input, execution);
+  // Do not fabricate per-stage timings, override application telemetry, or clamp a timeout.
+  if (checked.input.schemaVersion === 3 && elapsed <= 3600000 && result.diagnostics?.durationMs === undefined &&
+      !result.diagnostics?.stages) {
+    result.diagnostics = { ...result.diagnostics, durationMs: elapsed };
+  }
   const receiptPath = join(directory, 'result.json');
   await writeFile(`${receiptPath}.tmp`, JSON.stringify(result), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   await rename(`${receiptPath}.tmp`, receiptPath);

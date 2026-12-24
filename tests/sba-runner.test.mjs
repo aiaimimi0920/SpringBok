@@ -23,12 +23,12 @@ const receipt = input => ({ schemaVersion: 2, taskId: input.taskId, action: inpu
   sourceSha: input.sourceSha, applicationVersion: input.applicationVersion,
   status: 'deployed-unverified', checks: [{ id: 'published', passed: true }] });
 const temporaryRoot = process.env.RUNNER_TEMP || (process.platform === 'win32' ? 'C:/Users/Public/nas_home/AI/GameEditor/linshi' : tmpdir());
-async function fixture(t) {
+async function fixture(t, app = manifest) {
   const base = await mkdtemp(join(temporaryRoot, 'sba-runner-test-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = join(base, 'checkout');
   await mkdir(join(root, '.sba'), { recursive: true });
-  await writeFile(join(root, '.sba', 'manifest.json'), JSON.stringify(manifest));
+  await writeFile(join(root, '.sba', 'manifest.json'), JSON.stringify(app));
   await writeFile(join(root, '.sba', 'springbok.ps1'), '# Fixture only\n');
   await writeFile(join(root, 'implementation.txt'), 'original\n');
   const git = args => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -39,8 +39,26 @@ async function fixture(t) {
   git(['remote', 'add', 'origin', 'https://github.com/example/application.git']);
   git(['add', '.']);
   git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture']);
-  return { base, root, git, input: { ...request, sourceSha: git(['rev-parse', 'HEAD']) } };
+  return { base, root, git, input: { ...request, schemaVersion: app.schemaVersion, sourceSha: git(['rev-parse', 'HEAD']) } };
 }
+
+test('v3 times legacy entrypoints and reports uncertain execution without inferring stages', async t => {
+  const f = await fixture(t, { ...manifest, schemaVersion: 3, actions: { ...manifest.actions,
+    preview: { timeoutSeconds: 60 }, 'destroy-preview': { timeoutSeconds: 60 } } });
+  const run = invoke => executeCheckout({ checkout: f.root, request: f.input, tempRoot: f.base, environment: { DEPLOY_TOKEN: 'test' }, invoke });
+  const ok = await run(async ({ resultPath }) => {
+    await writeFile(resultPath, JSON.stringify({ ...receipt(f.input), schemaVersion: 3 }));
+    return { exitCode: 0, timedOut: false };
+  });
+  assert.equal(ok.result.status, 'deployed-unverified');
+  assert.ok(Number.isSafeInteger(ok.result.diagnostics.durationMs));
+  assert.equal(ok.result.diagnostics.stages, undefined);
+  const lost = await run(async () => ({ exitCode: null, timedOut: true }));
+  assert.equal(lost.result.status, 'unknown');
+  assert.equal(lost.result.diagnostics.effects, 'POSSIBLE');
+  assert.equal(lost.result.diagnostics.retryable, false);
+  assert.deepEqual(JSON.parse(await readFile(lost.receiptPath, 'utf8')), lost.result);
+});
 
 test('checkout requires exact SHA, clean files and the configured GitHub repository', async t => {
   const f = await fixture(t);

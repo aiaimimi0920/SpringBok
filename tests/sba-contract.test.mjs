@@ -16,6 +16,41 @@ test('v2 explicit contract and request are copied without caller mutation', () =
   assert.deepEqual(validateResult(result(), r), result());
 });
 
+test('v3 reports sequential stages without turning possible writes into safe retries', () => {
+  const r = { ...request(), schemaVersion: 3 };
+  const stages = [
+    { id: 'runtime-build', status: 'succeeded', effects: 'NONE', durationMs: 10 },
+    { id: 'edge-publish', status: 'succeeded', effects: 'COMMITTED', durationMs: 19 },
+    { id: 'data-sync', status: 'unknown', effects: 'POSSIBLE', durationMs: 1 },
+    { id: 'public-verify', status: 'skipped', effects: 'NONE', durationMs: 0 },
+  ];
+  const valid = { ...result(), schemaVersion: 3, status: 'unknown', errorCode: 'DATABASE_WRITE_UNKNOWN',
+    diagnostics: { stages, durationMs: 30, failedStep: 'data-sync', category: 'WRITE_UNCONFIRMED',
+      effects: 'POSSIBLE', retryable: false, recovery: 'RECONCILE_REQUIRED' } };
+  assert.deepEqual(validateResult(valid, r), valid);
+  assert.deepEqual(validateResult({ ...result(), schemaVersion: 3, diagnostics: { stages: stages.slice(0, 2) } }, r).diagnostics.stages, stages.slice(0, 2));
+  assert.throws(() => validateResult({ ...valid, schemaVersion: 2 }, request()));
+  for (const edit of [d => d.stages = [], d => d.stages = null, d => d.stages[0].id = 'data-sync',
+    d => d.stages[0].id = 'raw text', d => d.stages[0].durationMs = 0.5, d => d.stages[0].message = 'secret',
+    d => d.stages[0].effects = 'POSSIBLE', d => d.stages[3].status = 'succeeded', d => d.stages[3].effects = 'COMMITTED',
+    d => d.stages[3].durationMs = 1, d => d.durationMs = 29, d => d.failedStep = 'wrong-stage',
+    d => d.category = 'RAW_ERROR', d => delete d.category, d => d.effects = 'NONE', d => d.retryable = 'false',
+    d => d.recovery = 'NEW_BUILD_REQUIRED', d => d.retryable = true]) {
+    const x = structuredClone(valid); edit(x.diagnostics); assert.throws(() => validateResult(x, r));
+  }
+  const long = Array.from({ length: 33 }, (_, i) => ({ ...stages[0], id: `step-${i}` }));
+  assert.throws(() => validateResult({ ...result(), schemaVersion: 3, diagnostics: { stages: long } }, r));
+  for (const status of ['succeeded', 'failed', 'deployed-unverified']) assert.throws(() => validateResult({ ...valid, status }, r));
+  const failure = { ...valid, status: 'failed', errorCode: 'FETCH_FAILED', diagnostics: { category: 'DEPENDENCY_FAILURE',
+    failedStep: 'download', effects: 'NONE', retryable: true, recovery: 'RETRY_AFTER_REVIEW',
+    stages: [{ ...stages[0], id: 'download', status: 'failed' }] } };
+  assert.deepEqual(validateResult(failure, r), failure);
+  failure.diagnostics.stages.unshift(stages[1]);
+  assert.throws(() => validateResult(failure, r));
+  failure.diagnostics.effects = 'COMMITTED';
+  assert.throws(() => validateResult(failure, r));
+});
+
 test('legacy manifests, path escapes, shell text and unsupported runtimes fail closed', () => {
   for (const edit of [m => {m.schemaVersion = 1;}, m => {m.entrypoint = '../deploy.ps1';}, m => {m.entrypoint = 'C:\\deploy.ps1';},
     m => {m.entrypoint = 'deploy.ps1;whoami';}, m => {m.runtime.runner = 'self-hosted';}, m => {m.actions.deploy.command = 'anything';},

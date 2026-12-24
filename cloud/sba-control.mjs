@@ -5,6 +5,8 @@ export const requireSba = value => { if (!value) throw new Error('SBA_REJECTED')
 export const deploymentPlanErrors = Object.freeze([
   'connection-unavailable', 'resource-listing-expired', 'account-lane-busy', 'resource-identity-conflict',
   'version-not-newer', 'declaration-incompatible', 'capacity-limit-reached', 'github-upstream-unavailable',
+  'preflight-required', 'preflight-policy-invalid', 'preflight-workflow-mismatch',
+  'preflight-not-passed', 'preflight-expired', 'preflight-unavailable',
 ]);
 export const requirePlan = (value, code) => { if (!value) throw new Error(code); };
 export const exactSba = (value, keys) => requireSba(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k)));

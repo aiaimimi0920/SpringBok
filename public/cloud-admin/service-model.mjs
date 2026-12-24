@@ -1,5 +1,32 @@
 import { formatAmount, resourceLabels } from './resource-model.mjs';
 
+export const serviceErrors = new Map([
+  ['domain-registration-stale', '域名登记已变化，请重新选用域名'],
+  ['domain-zone-read-failed', '无法读取所选域名，请检查 Cloudflare 连接的 Zone 读取权限'],
+  ['domain-zone-mismatch', '所选域名的账户、名称或启用状态已变化'],
+  ['domain-dns-read-failed', '无法核对 DNS，请检查 Cloudflare 连接的 DNS 读取权限'],
+  ['domain-dns-not-empty', '所选子域名已有 DNS 记录，请更换子域名'],
+  ['email-routing-read-failed', '无法读取邮件路由，请检查 Cloudflare 读取权限'],
+  ['email-routing-zone-mismatch', '收信根域与 Cloudflare 账户不匹配'],
+  ['email-routing-not-ready', '所选根域的 Email Routing 尚未就绪'],
+  ['email-routing-rule-unsupported', '当前 catch-all 配置不受支持'],
+  ['email-routing-occupied', '收信路由已被占用或归属已变化'],
+  ['connection-unavailable', '所选连接已失效、已停用或版本过期，请重新核验连接'],
+  ['resource-listing-expired', '云资源目录已超过 5 分钟有效期，请重新读取资源'],
+  ['account-lane-busy', '该云账户存在在途或待处理任务，当前执行通道已占用'],
+  ['resource-identity-conflict', '目标 Worker、域名或存储已被其他实例占用'],
+  ['version-not-newer', '候选版本必须高于当前已部署版本且提交 SHA 不同'],
+  ['declaration-incompatible', '候选版本部署声明、运行环境或绑定配置与当前实例不兼容'],
+  ['capacity-limit-reached', '资源或任务登记数量已达上限'],
+  ['github-upstream-unavailable', '无法从 GitHub 读取该提交的应用声明，请检查提交与仓库权限'],
+  ['preflight-policy-invalid', '构建预检策略无效或仓库未登记'],
+  ['preflight-required', '该提交缺少构建预检记录'],
+  ['preflight-unavailable', '无法读取构建预检工作流或运行记录'],
+  ['preflight-workflow-mismatch', '构建预检与受信工作流或提交不匹配'],
+  ['preflight-not-passed', '该提交的构建预检尚未通过'],
+  ['preflight-expired', '构建预检已过期或时间无效'],
+]);
+
 export const statusText = status => ({
   loading: '正在读取', submitting: '正在提交', dispatching: '正在派发', dispatched: '等待执行',
   'dispatch-unknown': '派发未确认', running: '部署中', succeeded: '部署成功',

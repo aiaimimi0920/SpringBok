@@ -16,6 +16,7 @@ import { importInput, importedId, inspectImported, sameImport } from './service-
 import { automaticDraft, provisionDeployment } from './deployment-provisioning.mjs';
 import { servicePreviewDraft, continuesInstance, createsResources } from './service-preview.mjs';
 import { serviceRepairDraft } from './service-repair.mjs';
+import { withPreflight } from './deployment-preflight.mjs';
 import { deletionPlan, deleteService, deletionRecord, reconcileDeletion, assertNotDeleting } from './service-deletion.mjs';
 import { adminProfiles, saveAdminProfile, reserveBootstrap, bootstrapCredential } from './admin-profiles.mjs';
 import { cancellationIdentity, cancellationRecord, sameCancellation } from './deployment-cancellation.mjs';
@@ -184,10 +185,11 @@ export class ConnectionVault extends DurableObject {
     const {row:github,sealed}=this.activeConnection(input.github.id,input.github.revision);requireSba(github.provider==='github');
     const repository=applicationRepository(github,input.repository);
     if(preloadedApplication)requireSba(preloadedApplication.repository===repository&&preloadedApplication.sourceSha===input.sourceSha);
-    const application=preloadedApplication??await readApplication(this.env,repository,input.sourceSha,await openToken(this.env.CONNECTIONS_ENCRYPTION_KEY,owner,github,sealed));
-    const {manifest,declaration}=application;
+    const candidate=preloadedApplication??await readApplication(this.env,repository,input.sourceSha,await openToken(this.env.CONNECTIONS_ENCRYPTION_KEY,owner,github,sealed));
+    const {manifest,declaration}=candidate;
     this.activeConnection(github.id,github.revision);
-    if(input.action==='application')return application;
+    if(input.action==='application')return candidate;
+    const application=await withPreflight(this,owner,input.github,candidate);
     const base=connectedSbaPolicy(this.env,manifest.runtime);
     const {row:cloudflare}=this.activeConnection(input.cloudflare.id,input.cloudflare.revision);requireSba(cloudflare.provider==='cloudflare');
     let resources={},automatic=null;
@@ -215,6 +217,7 @@ export class ConnectionVault extends DurableObject {
       this.deploymentGuard(owner);const sql=this.ctx.storage.sql,prior=sql.exec('SELECT record FROM connection_deployments WHERE task=?',taskId).toArray()[0];
       requireSba(!this.deploymentCancellation(owner,taskId));
       const record={taskId,digest:plan.digest,connections:plan.connections,accountId:null,createdAt:Date.now(),service:serviceSummary(taskId,plan)};
+      if(plan.application.preflight)record.preflight=plan.application.preflight;
       if(plan.operation?.domainMigration)record.domainMigration={selections:plan.operation.domainSelections,edges:plan.operation.domainMigration};
       assertNotRetired(this,owner,record.service.id);
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。

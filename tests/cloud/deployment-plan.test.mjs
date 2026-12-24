@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deploymentFixture } from './deployment-fixture.mjs';
 import { fakeToken } from './connections-fixture.mjs';
+import { connectedFixture } from './connected-fixture.mjs';
+import { mockPreflight, preflightBindings } from './preflight-fixture.mjs';
+test('preflight is read-only, bound to confirmation, checked before reservation and not replayed for an accepted task',async()=>{
+  const {f,state,input,post,preview,submit,machine}=await connectedFixture(preflightBindings);try{
+    const proof=mockPreflight(state);
+    const rejected=async(response,code)=>{const r=await response;assert.equal(r.status,409,r.text);assert.equal(r.json().error,code);assert.ok(!r.text.includes(fakeToken));};
+    state.workflowMode='120000';await rejected(post(input),'preflight-unavailable');state.workflowMode='100644';
+    state.missingProof=true;await rejected(post(input),'preflight-required');state.missingProof=false;
+    proof.conclusion='failure';await rejected(post(input),'preflight-not-passed');
+    proof.conclusion='success';const signed=await preview();
+    assert.equal(signed.plan.application.preflight.runId,1234);assert.equal(signed.plan.application.preflight.sourceSha,input.sourceSha);
+    proof.id++;assert.equal((await submit(signed)).status,409);proof.id--;
+    proof.conclusion='failure';await rejected(submit(signed),'preflight-not-passed');
+    assert.equal(state.dispatches,0);assert.ok(state.requests.every(r=>r.method==='GET'));
+    proof.conclusion='success';const accepted=await submit(signed);assert.equal(accepted.status,200,accepted.text);
+    assert.equal(state.dispatches,1);assert.equal(Object.hasOwn(state.request,'preflight'),false);
+    await f.restart();proof.conclusion='failure';assert.equal((await submit(signed)).status,200);
+    assert.equal(state.dispatches,1);assert.equal((await machine()).status,200);
+  }finally{await f.close();}
+});
 test('fixed-SHA declaration produces source- and revision-bound public preview without dispatch',async()=>{
   const {f,state,input,post,resource}=await deploymentFixture();try{
     const app=await post({action:'application',github:input.github,sourceSha:input.sourceSha});assert.equal(app.status,200,app.text);assert.equal(app.json().repository,'owner/repo');

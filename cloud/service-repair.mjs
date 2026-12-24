@@ -9,6 +9,7 @@ import { repairActions, repairPreviewContext, repairPreviewBaseline } from '../s
 import { repairCleanupContext, cleanupRepairable } from '../src/sba/cleanup-repair.mjs';
 import { partialCleanupRepairable, repairCleanupProgress } from '../src/sba/cleanup-progress.mjs';
 import { resolveInstanceConnections } from './service-preview.mjs';
+import { withPreflight } from './deployment-preflight.mjs';
 
 export const repairEnabled = env => env.ENABLE_SERVICE_REPAIR === 'yes';
 export const repairableJob = (plan, job) => !plan.verificationOf &&
@@ -34,8 +35,9 @@ export async function serviceRepairDraft(vault, owner, input) {
     await createGithubExecutor(old.policy.github, { token: vault.env.SBA_GITHUB_TOKEN }).verifyCompletedRun(job.runId, job.request, job.manifest);
   }
   const connections = resolveInstanceConnections(vault, old);
-  const application = await vault.deploymentDraft(owner, { action: 'application', github: connections.github,
+  const candidate = await vault.deploymentDraft(owner, { action: 'application', github: connections.github,
     repository: old.application.repository, sourceSha: input.sourceSha });
+  const application = await withPreflight(vault, owner, connections.github, candidate);
   requireSba(application.manifest.schemaVersion === 3 && application.manifest.id === old.application.manifest.id &&
     application.repository === old.application.repository && compareVersions(application.manifest.version, job.request.applicationVersion) > 0 &&
     input.sourceSha !== job.request.sourceSha && canonicalSba(application.declaration) === canonicalSba(old.application.declaration));

@@ -109,6 +109,8 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
    其他账号用 accounts，域名用 domains，业务秘密用 applicationSecrets，初始化管理员
    用 administrator；均沿用管理站合同，仅传引用与公开值，不能传明文秘密。
 4. 按实际授权审阅返回的账号、目标、资源、固定应用与执行器及公开配置；
+   启用[精确提交预检](validation.md)的候选还要核对 `plan.application.preflight` 的 `sourceSha` 和 `runId`。
+   首次提交重新核验，证明变化必须重新生成并审阅计划，客户端不能提供或替换证明。
    `executionEnabled` 为 false 时不能执行。两分钟确认窗口内，从响应中精确取
    `taskId`、`draft`、`plan`、`expiresAt`、`confirmation` 提交。不要整包回传
    `executionEnabled`，也不要改写计划字段。

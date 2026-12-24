@@ -5,10 +5,12 @@ import { resumePreparation, restartLabel } from './preparation-recovery.js';
 import { retireService } from './service-retirement.js';
 import { observeService } from './service-observation.js';
 import { inspectRecovery } from './service-recovery.js';
+import { performancePanel } from './service-performance.js';
 
 export function createServiceList(page) {
   const { $, element, api, pool, request, notice, openDialog, openDeletePreview, openDeleteService } = page;
   const current = version => version === page.generation;
+  const clearPerformance=performancePanel(page);
   let instances = new Map(), states = new Map();
   const usage = new Map(), historyRecords = new Map(), usagePending = new Set(), deletionChecks = new Set();
   const expanded = new Set(), statistics = new Set();
@@ -42,6 +44,8 @@ export function createServiceList(page) {
       RETRY_AFTER_REVIEW: '审核后评估重试', MANUAL_REVIEW: '需人工核查' };
     const add = (name, value) => data.append(element('dt', name), element('dd', String(value)));
     if (d.durationMs !== undefined) add('执行耗时', `${d.durationMs} ms`);
+    if (d.runner) add('源码检出', `${d.runner.checkoutMs} ms`);
+    if (d.runner?.artifactsMs != null) add('制品准备', `${d.runner.artifactsMs} ms`);
     if (d.failedStep) add('异常阶段', d.failedStep);
     if (d.category) {
       add('故障分类', d.category);
@@ -170,6 +174,7 @@ export function createServiceList(page) {
           for(const event of history)data.append(element('dt',event.phase==='intent'?'交接请求':'已交接'),element('dd',new Date(event.at).toLocaleString()));
           detailPanel.append(fold(id+'/engine','执行器与锁交接',data));
         }
+        if(state?.timing?.totalMs!=null)detailPanel.append(element('p',`提交至回执 · ${state.timing.totalMs} ms`));
         appendDiagnostics(detailPanel, id + '/diagnostics', state?.job?.result, '执行诊断');
         if (state?.observation) {
           const observed = state.observation, proof = element('dl');
@@ -299,6 +304,7 @@ export function createServiceList(page) {
     refresh: refreshInstances,
     render: renderInstances,
     reset() {
+      clearPerformance();
       clearTimeout(pollTimer); listBusy = pendingFullRefresh = refreshAfterDialog = false;
       instances.clear(); states.clear(); usage.clear(); historyRecords.clear(); usagePending.clear(); deletionChecks.clear();
     },

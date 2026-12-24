@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { recheckModules } from './module-plan.mjs';
+import { readTiming, performanceSample } from './performance.mjs';
 import { SbaDeployment, needsDispatchDiscovery } from './sba-store.mjs';
 import { ownerId } from './connections-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaRequest, sbaDigest, canonicalSba, requireSba, requirePlan, exactSba } from './sba-control.mjs';
@@ -50,10 +51,22 @@ export class ConnectedDeployment extends SbaDeployment {
     const sql=this.ctx.storage.sql;
     const checkpoints=await readCheckpoints(sql,record,raw);
     if(checkpoints)snapshot.checkpoints=checkpoints;
+    if(job) snapshot.timing=readTiming(sql,job,observation?.record.observedAt);
     if (raw?.permitId && raw.request.schemaVersion === 3 && raw.request.action !== 'verify') snapshot.engine = await engineState(sql,raw);
     const verification=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='connected_verification'").toArray().length?JSON.parse(sql.exec('SELECT record FROM connected_verification WHERE id=1').one().record):null;
     const laneReleased=this.laneReleased();
     return {uninitialized:false,record,job,snapshot,attempts,verification,laneReleased};
+  }
+  async performanceSample(actor) {
+    const {job,snapshot,record,attempts}=await this.fullState(actor);
+    return job?performanceSample(job,snapshot.timing,record.plan,attempts):null;
+  }
+  async artifactObservation(taskId,digest,runId,id,hit) {
+    const job=await super.pending(taskId,digest);
+    requireSba(job.request.executionPlan?.artifacts.some(a=>a.id===id) && typeof hit==='boolean' && (job.runId===null || job.runId===runId));
+    const sql=this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS artifact_reads (run INTEGER, module TEXT, hit INTEGER, PRIMARY KEY(run,module))');
+    sql.exec('INSERT OR IGNORE INTO artifact_reads VALUES(?,?,?)',runId,id,Number(hit));
   }
   async checkpoint(runId,input) {
     const record=await this.bootstrap(),job=await super.inspect(record.owner);

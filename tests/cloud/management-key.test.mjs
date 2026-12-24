@@ -137,7 +137,7 @@ test('management route inventory reaches the exact UI handlers, including all si
   const { routes } = await getSession();
   const deployments = ['catalog','versions','application','service-state','verify','state','reconcile','plan','submit',
     'resume-plan','resume-submit','restart-plan','restart-submit','import-preview','import-submit',
-    'inspect','preflight','observe-plan','observe-submit','retire-plan','retire-submit','delete-plan','delete-submit','delete-reconcile'];
+    'inspect','preflight','performance','observe-plan','observe-submit','retire-plan','retire-submit','delete-plan','delete-submit','delete-reconcile'];
   const posts = ['/connections','/resources','/servers','/services','/enrollments','/enrollments/reconcile',
     '/preview','/submit','/sba/preview','/sba/submit','/sba/reconcile', ...deployments.map(name => '/deployments/' + name)];
   assert.deepEqual(routes.POST.sort(), posts.sort());

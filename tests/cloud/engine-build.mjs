@@ -76,5 +76,11 @@ test('workerd: pinned R2 builds, OIDC download, verified skips and drift before 
     assert.equal((await submit(second)).status,200);
     assert.equal((await artifact('web')).status,403);
     changed='web';assert.equal((await machine()).status,403);
+    const stats=(await service('performance',{})).json();
+    assert.equal(stats.included,2);assert.equal(stats.projects.length,1);
+    const [row]=stats.projects;
+    assert.equal(row.firstSuccess,1);assert.equal(row.hits,1);assert.equal(row.lookups,1);
+    assert.equal(row.measured,1);assert.ok(row.p50>0);assert.equal(row.p95,row.p50);
+    assert.ok(!JSON.stringify(stats).includes(permit.permitId));
   } finally {await f.close();}
 });

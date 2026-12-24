@@ -90,9 +90,13 @@ const recoveries = ['NEW_BUILD_REQUIRED', 'RECONCILE_REQUIRED', 'RETRY_AFTER_REV
 function validateDiagnostics({ diagnostics: d, schemaVersion, status, errorCode }) {
   const classification = ['category', 'effects', 'retryable', 'recovery'];
   exact(d, [], ['failedStep', 'providerStatus', 'providerCode', 'durationMs',
-    ...(schemaVersion === 3 ? ['stages', ...classification] : [])]);
+    ...(schemaVersion === 3 ? ['stages','runner', ...classification] : [])]);
   const invalid = () => fail('invalid diagnostics');
   if (!Object.keys(d).length) invalid();
+  if (Object.hasOwn(d,'runner')) {
+    exact(d.runner,['checkoutMs','artifactsMs']);
+    if(!duration(d.runner.checkoutMs) || !(d.runner.artifactsMs===null || duration(d.runner.artifactsMs)))invalid();
+  }
   if (Object.hasOwn(d, 'failedStep') && !identifier(d.failedStep)) invalid();
   if (Object.hasOwn(d, 'providerStatus') && (!Number.isSafeInteger(d.providerStatus) || d.providerStatus < 100 || d.providerStatus > 599)) invalid();
   if (Object.hasOwn(d, 'providerCode') && !((Number.isSafeInteger(d.providerCode) && d.providerCode >= 0 && d.providerCode <= 999999999) || (typeof d.providerCode === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(d.providerCode)))) invalid();

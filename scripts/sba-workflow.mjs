@@ -108,13 +108,17 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
     onStage('checkout'); return bytes;
   };
   onStage('checkout');
+  const started=performance.now();
   const checked = await checkout({ ...input, directory, environment, authorizeSource });
+  const checkoutMs=Math.round(performance.now()-started);
   if (canonicalSba(checked.input) !== canonicalSba(input.request)) reject();
   if (runtimeProfile(checked.manifest.runtime).workflowPath !== input.workflowPath) reject();
   // 取得不可重放的部署秘密之前，先确认声明 runtime 与本机及固定工具匹配。
   if (execute === executeCheckout) nativeEntrypointInterpreter(checked.manifest);
   if (input.request.executionPlan) onStage('artifacts');
+  const buildsAt=performance.now();
   const buildDirectory=await fetchBuilds(input,checked.manifest,directory,environment.SBA_REQUEST_SHA256,getIdentity,fetchImpl);
+  const artifactsMs=buildDirectory?Math.round(performance.now()-buildsAt):null;
   const token = await getIdentity();
   onStage('permit');
   // 不重试：POST 的任何丢响应都可能已经消费许可。
@@ -149,6 +153,9 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
       environment: { ...environment, ...permit.secrets }, checkpoint, buildDirectory });
   } finally { finished=true; clearTimeout(timer); }
   onStage('receipt');
+  if(input.request.schemaVersion===3 && execute===executeCheckout) {
+    execution.result.diagnostics={...execution.result.diagnostics,runner:{checkoutMs,artifactsMs}};
+  }
   const envelope = { schemaVersion: 1, runId: input.runId, runAttempt: 1, executorSha: input.executorSha,
     requestDigest: environment.SBA_REQUEST_SHA256, permitId: permit.permitId, result: execution.result };
   // 只上传确定的回执，不上传 checkout、输入、环境或应用原始日志。

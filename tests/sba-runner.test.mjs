@@ -7,6 +7,8 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { applicationEnvironment, inspectCheckout, executeCheckout, readExecutionResult, invokePowerShell } from '../src/sba/runner.mjs';
+import { exerciseNativeSDK } from './sba-sdk-native.mjs';
+import { previewManifest } from './sba-preview-fixture.mjs';
 
 const manifest = {
   schemaVersion: 2, id: 'sample-app', name: 'Sample app', version: '1.0.0', entrypoint: 'springbok.ps1',
@@ -41,6 +43,12 @@ async function fixture(t, app = manifest) {
   git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture']);
   return { base, root, git, input: { ...request, schemaVersion: app.schemaVersion, sourceSha: git(['rev-parse', 'HEAD']) } };
 }
+
+test('v3 SDK native Windows child waits for durable intent before publication', {skip:process.platform!=='win32'},async t=>{
+  const app={...previewManifest(),version:manifest.version,entrypoint:'entry.mjs',secrets:['DEPLOY_TOKEN'],runtime:manifest.runtime};
+  const {root,base,input,git}=await fixture(t,app);
+  await exerciseNativeSDK({root,base,request:input,git},app);
+});
 
 test('v3 times legacy entrypoints and reports uncertain execution without inferring stages', async t => {
   const f = await fixture(t, { ...manifest, schemaVersion: 3, actions: { ...manifest.actions,

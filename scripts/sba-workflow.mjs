@@ -7,6 +7,7 @@ import { inspectCheckout, executeCheckout, nativeEntrypointInterpreter } from '.
 import { runtimeProfile, workflowProfile } from '../src/sba/runtime.mjs';
 import { canonicalSba, sbaDigest } from '../cloud/sba-control.mjs';
 import { requestSource, decodeSourceResponse } from '../src/sba/source.mjs';
+import { hashBytes, prepareModules } from '../src/sba/pipeline.mjs';
 const reject = () => { throw new Error('SBA_WORKFLOW_REJECTED'); };
 
 export async function workflowInput(env) {
@@ -60,6 +61,26 @@ async function checkoutApplication({ request, directory, environment, executorSh
   git(['checkout', '--quiet', '--detach', request.sourceSha], checkout, environment);
   return inspectCheckout(checkout, request);
 }
+export async function fetchBuilds({request,endpoint},manifest,directory,requestDigest,getIdentity,fetchImpl) {
+  const plan=request.executionPlan;
+  if (!plan) return;
+  const root=await mkdtemp(join(directory,'build-'));
+  await prepareModules(manifest.pipeline,plan.skip,async m=>{
+    if(m.kind==='data')return;
+    const row=plan.artifacts.find(a=>a.id===m.id);
+    const response=await fetchImpl(new URL('/sba/v2/source',endpoint).href,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(60000),
+      headers:{authorization:`Bearer ${await getIdentity()}`,'content-type':'application/json'},
+      body:JSON.stringify({taskId:request.taskId,requestDigest,artifact:m.id})});
+    if(response.status!==200 || response.headers.get('content-type')!=='application/octet-stream' || !response.body) {
+      await response.body?.cancel(); reject();
+    }
+    const bytes=new Uint8Array(row.size);let size=0;
+    for await(const chunk of response.body){bytes.set(chunk,size);size+=chunk.length;}
+    if(size!==row.size || await hashBytes(bytes)!==row.sha256)reject();
+    await writeFile(join(root,`module-${m.id}`),bytes,{flag:'wx',mode:0o400});
+  });
+  return root;
+}
 export async function runSbaWorkflow({ environment = process.env, fetchImpl = fetch, checkout = checkoutApplication,
   execute = executeCheckout, tempRoot = environment.RUNNER_TEMP, onStage = () => {}, onSourceFailure = () => {} } = {}) {
   onStage('input');
@@ -92,6 +113,8 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
   if (runtimeProfile(checked.manifest.runtime).workflowPath !== input.workflowPath) reject();
   // 取得不可重放的部署秘密之前，先确认声明 runtime 与本机及固定工具匹配。
   if (execute === executeCheckout) nativeEntrypointInterpreter(checked.manifest);
+  if (input.request.executionPlan) onStage('artifacts');
+  const buildDirectory=await fetchBuilds(input,checked.manifest,directory,environment.SBA_REQUEST_SHA256,getIdentity,fetchImpl);
   const token = await getIdentity();
   onStage('permit');
   // 不重试：POST 的任何丢响应都可能已经消费许可。
@@ -123,7 +146,7 @@ export async function runSbaWorkflow({ environment = process.env, fetchImpl = fe
   if (checkpoint && permit.heartbeatEndpoint === heartbeat) timer=setTimeout(pulse,30000);
   try {
     execution = await execute({ checkout: checked.root, request: input.request, tempRoot: directory,
-      environment: { ...environment, ...permit.secrets }, checkpoint });
+      environment: { ...environment, ...permit.secrets }, checkpoint, buildDirectory });
   } finally { finished=true; clearTimeout(timer); }
   onStage('receipt');
   const envelope = { schemaVersion: 1, runId: input.runId, runAttempt: 1, executorSha: input.executorSha,

@@ -4,6 +4,7 @@ import { validateRepairs, validateRepairContext, validateRepairResult, repairedP
 import { runtimeProfile } from './runtime.mjs';
 import { repairedCleanup } from './cleanup-repair.mjs';
 import { validateRecovery, validateRecoveryResult } from './recovery.mjs';
+import { validatePipeline, validateExecution } from './pipeline.mjs';
 export class SbaContractError extends Error {}
 const fail = message => { throw new SbaContractError(message); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -28,7 +29,11 @@ export function compareVersions(left, right) {
 }
 
 export function validateManifest(value) {
-  exact(value, ['schemaVersion', 'id', 'name', 'version', 'entrypoint', 'runtime', 'actions', 'secrets'], ['repairs']);
+  exact(value, ['schemaVersion', 'id', 'name', 'version', 'entrypoint', 'runtime', 'actions', 'secrets'], ['repairs','pipeline']);
+  if (Object.hasOwn(value,'pipeline')) {
+    if (value.schemaVersion !== 3) fail('pipeline requires v3');
+    try { validatePipeline(value.pipeline); } catch { fail('invalid pipeline'); }
+  }
   if (![2, 3].includes(value.schemaVersion)) fail('unsupported SBA schema; migrate v1 explicitly');
   if (!identifier(value.id) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 100 || /[\x00-\x1f]/.test(value.name)) fail('invalid application identity');
   versionParts(value.version);
@@ -52,7 +57,9 @@ export function validateManifest(value) {
 
 export function validateRequest(value, manifest) {
   const app = validateManifest(manifest);
-  exact(value, ['schemaVersion', 'taskId', 'action', 'repository', 'sourceSha', 'applicationId', 'applicationVersion', 'environment', 'configuration', 'previous', ...(previewAction(value.action) || ['repair','recover'].includes(value.action) ? ['context'] : [])]);
+  const planned = app.pipeline && ['deploy','update'].includes(value.action);
+  exact(value, ['schemaVersion', 'taskId', 'action', 'repository', 'sourceSha', 'applicationId', 'applicationVersion', 'environment', 'configuration', 'previous', ...(previewAction(value.action) || ['repair','recover'].includes(value.action) ? ['context'] : []), ...(planned ? ['executionPlan'] : [])]);
+  if (planned) try { validateExecution(app.pipeline,value.executionPlan,value.action); } catch { fail('invalid execution plan'); }
   if (value.schemaVersion !== app.schemaVersion || !identifier(value.taskId) || !Object.hasOwn(app.actions, value.action) ||
       typeof value.repository !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(value.repository) ||
       !sha(value.sourceSha) || !identifier(value.environment)) fail('invalid execution identity');
@@ -139,6 +146,9 @@ export function validateResult(value, request) {
     if (Object.hasOwn(check, 'durationMs') && !duration(check.durationMs)) fail('invalid check duration');
   }
   if (value.status === 'succeeded' && (!value.checks.length || value.checks.some(check => !check.passed))) fail('success requires passing application checks');
+  if (request.executionPlan && ['succeeded','deployed-unverified'].includes(value.status)) {
+    for (const id of ['plan-applied','modules-verified']) if (!value.checks.some(c=>c.id===id && c.passed)) fail('pipeline requires module verification');
+  }
   if (request.schemaVersion === 3 && request.action === 'update' && ['succeeded', 'deployed-unverified'].includes(value.status)) {
     for (const id of ['backup-created', 'data-preserved']) if (!value.checks.some(check => check.id === id && check.passed)) fail('update requires backup and data preservation checks');
   }

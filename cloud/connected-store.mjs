@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { recheckModules } from './module-plan.mjs';
 import { SbaDeployment, needsDispatchDiscovery } from './sba-store.mjs';
 import { ownerId } from './connections-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaRequest, sbaDigest, canonicalSba, requireSba, requirePlan, exactSba } from './sba-control.mjs';
@@ -153,7 +154,7 @@ export class ConnectedDeployment extends SbaDeployment {
     requireSba((actor===null||actor===record.owner)&&await sbaDigest(record)===rows[0].digest&&this.ctx.id.toString()===this.env.CONNECTED_TASKS.idFromName(`connected/v1/${record.taskId}`).toString());return record;
   }
   async policyFor(actor){const record=await this.bootstrap(actor);return sbaPolicy({...this.env,SBA_POLICY:JSON.stringify(record.plan.policy)});}
-  async requestFor(policy,taskId,manifest){const record=await this.bootstrap();requireSba(record.taskId===taskId);return sbaRequest(policy,taskId,manifest,record.plan.operation??null);}
+  async requestFor(policy,taskId,manifest){const {plan,taskId:id}=await this.bootstrap();requireSba(id===taskId);return sbaRequest(policy,taskId,manifest,plan.operation??null,plan.application.executionPlan);}
   async begin(actor,input){const record=await this.bootstrap(actor);requireSba(input.request.taskId===record.taskId);return super.begin(actor,input);}
   async attachRun(actor,taskId,outcome,observedSubmission=null){
     const summary=await super.attachRun(actor,taskId,outcome,observedSubmission);
@@ -167,6 +168,7 @@ export class ConnectedDeployment extends SbaDeployment {
       const {report}=await inspectService(this.env,owner,c.instanceId,c.parentTaskId);
       requireSba(report.modes.includes(c.mode) && canonicalSba({...report.evidence,mode:c.mode})===canonicalSba(c));
     }
+    await recheckModules(this.env,plan);
     const result=await super.permit(taskId,requestDigest,runId);
     await this.ctx.storage.setAlarm(Date.now()+30000);
     if (result.request.action === 'recover') {

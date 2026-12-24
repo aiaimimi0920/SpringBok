@@ -6,7 +6,7 @@ export const deploymentPlanErrors = Object.freeze([
   'connection-unavailable', 'resource-listing-expired', 'account-lane-busy', 'resource-identity-conflict',
   'version-not-newer', 'declaration-incompatible', 'capacity-limit-reached', 'github-upstream-unavailable',
   'preflight-required', 'preflight-policy-invalid', 'preflight-workflow-mismatch',
-  'preflight-not-passed', 'preflight-expired', 'preflight-unavailable',
+  'preflight-not-passed', 'preflight-expired', 'preflight-unavailable', 'build-proof-unavailable',
 ]);
 export const requirePlan = (value, code) => { if (!value) throw new Error(code); };
 export const exactSba = (value, keys) => requireSba(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k)));
@@ -53,14 +53,15 @@ export function connectedSbaPolicy(env, runtime = WINDOWS_RUNTIME) {
   policy.github.ref = `sba-executor-${sha}`;
   return sbaPolicy({ ...env, SBA_POLICY: JSON.stringify(policy) });
 }
-export function sbaRequest(policy, taskId, manifest, operation = null) {
+export function sbaRequest(policy, taskId, manifest, operation = null, executionPlan) {
   const app = validateManifest(manifest);
   requireSba(policy.github.workflowPath === runtimeProfile(app.runtime).workflowPath);
   requireSba(canonicalSba(app.secrets) === canonicalSba(policy.secretNames));
   if (operation !== null) requireSba(['update', 'preview', 'destroy-preview', 'verify', 'repair', 'recover'].includes(operation.action));
   return validateRequest({ schemaVersion: app.schemaVersion, taskId, action: operation?.action ?? 'deploy', repository: policy.github.applicationRepository,
     sourceSha: policy.sourceSha, applicationId: app.id, applicationVersion: app.version, environment: policy.environment,
-    configuration: policy.configuration, previous: operation?.previous ?? null, ...(operation?.context ? { context: operation.context } : {}) }, app);
+    configuration: policy.configuration, previous: operation?.previous ?? null, ...(operation?.context ? { context: operation.context } : {}),
+    ...(executionPlan && (!operation || operation.action==='update') ? {executionPlan} : {}) }, app);
 }
 export const sbaObjectName = p => `sba/v1/${p.github.applicationRepository}/${p.environment}`;
 export const sbaStub = (env, p) => env.SBA_TASKS.get(env.SBA_TASKS.idFromName(sbaObjectName(p)));

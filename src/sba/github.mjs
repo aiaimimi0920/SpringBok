@@ -84,6 +84,23 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     const runs = await api(`https://api.github.com/repos/${c.applicationRepository}/actions/workflows/${workflowId}/runs?head_sha=${sourceSha}&event=workflow_dispatch&per_page=1`);
     return { blob, runs };
   }
+  async function dispatchPreflight(rule,sourceSha,reserve) {
+    const origin=`https://api.github.com/repos/${c.applicationRepository}`, ref=`sba-preflight-${sourceSha}`;
+    if (!positiveId(rule.workflowId) || !shaPattern.test(sourceSha) || rule.repository.toLowerCase()!==c.applicationRepository.toLowerCase()) fail('SBA_GITHUB_REQUEST_INVALID');
+    const workflow=`${origin}/actions/workflows/${rule.workflowId}`;
+    const [repo,job,tag]=await Promise.all([api(origin),api(workflow),api(`${origin}/git/ref/tags/${ref}`)]);
+    if (repo.id!==rule.repositoryId || repo.full_name.toLowerCase()!==c.applicationRepository.toLowerCase() ||
+      job.id!==rule.workflowId || job.path!=='.github/workflows/sba-preflight.yml' || job.state!=='active' ||
+      tag.ref!==`refs/tags/${ref}` || tag.object?.type!=='commit' || tag.object.sha!==sourceSha) fail('SBA_GITHUB_REQUEST_INVALID');
+    if(!reserve()) return {status:'unconfirmed'};
+    try {
+      const run=await api(`${workflow}/dispatches`,{method:'POST',body:{ref,return_run_details:true}});
+      if (positiveId(run.workflow_run_id) && run.run_url===`${origin}/actions/runs/${run.workflow_run_id}` &&
+        run.html_url===`https://github.com/${c.applicationRepository}/actions/runs/${run.workflow_run_id}`)
+        return {status:'dispatched',runId:run.workflow_run_id};
+    } catch { /* durable intent already exists; read the run list, never POST again */ }
+    return {status:'unconfirmed'};
+  }
   async function readFiles(sourceSha, filenames, optional = false) {
     // Contents API 可能解引用仓库内 symlink，必须先核对 Git tree mode。
     const { source, treeEntries, entry, root } = await sourceTree(sourceSha);
@@ -200,5 +217,5 @@ export function createGithubExecutor(configuration, { token, fetchImpl = fetch }
     const { run } = await readRun(runId, request, manifest);
     return run.status === 'completed' && ['success','failure','cancelled','timed_out'].includes(run.conclusion);
   }
-  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun, runEnded });
+  return Object.freeze({ prepare, readManifest, readDeclaration, readApplication, hasApplication, preflightEvidence, dispatchPreflight, dispatch, findDispatchedRun, inspectRun, inspectUnstartedRun, verifyCompletedRun, runEnded });
 }

@@ -12,6 +12,7 @@
 | runtime | 恰好包含 runner、powershell、python、node，值见下表 |
 | actions | v3 必须含 deploy、update、verify、preview、destroy-preview；可选 repair 和 [recover](lifecycle.md) |
 | actions.*.timeoutSeconds | 每个动作仅此字段，整数 1–3600 秒 |
+| pipeline | v3 可选，指定制品身份和模块依赖，必须有可信预检与私有构建索引。见[构建与差异部署](validation.md)。 |
 | secrets | 最多 20 个唯一秘密名称；不是秘密值；匹配 `[A-Z][A-Z0-9_]{1,63}`，受保留名称约束 |
 | repairs | 仅声明 repair 动作时必须出现，1–11 个修复描述；否则禁止出现 |
 

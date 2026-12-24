@@ -73,6 +73,7 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
   const application = await readApplication(vault.env, repository, record.service.application.sourceSha, token);
   // Reconstruct the accepted digest, not a new plan with a later run or policy.
   if (record.preflight) application.preflight = record.preflight;
+  if (record.executionPlan) application.executionPlan = record.executionPlan;
   const parent = connectedStub(vault.env, record.service.parentTaskId);
   const { plan: old } = await parent.bootstrap(owner), parentJob = await parent.inspect(owner);
   requireSba(parentJob && ['succeeded', 'deployed-unverified'].includes(parentJob.status) && parentJob.result?.status === parentJob.status);
@@ -97,7 +98,7 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
   const operation = { action: 'update', instanceId: record.service.id, previousTaskId: record.service.parentTaskId,
     previous: { sourceSha: parentJob.request.sourceSha, applicationVersion: parentJob.request.applicationVersion },
     previousResultDigest: await sbaDigest(parentJob.result) };
-  sbaRequest(policy, 'service-update-validation', application.manifest, operation);
+  sbaRequest(policy, 'service-update-validation', application.manifest, operation,application.executionPlan);
   const applicationSecrets = vault.ctx.storage.transactionSync(() => {
     for (const ref of Object.values(record.connections)) vault.activeConnection(ref.id, ref.revision);
     return resolveReservedApplicationSecrets(vault, record, application, old);

@@ -1,4 +1,5 @@
 import { ConnectionVault as Vault } from '../../cloud/connections-store.mjs';
+import { sshAction, runSshJob } from '../../cloud/ssh-store.mjs';
 import { ConnectedDeployment as ConnectedStore, DeploymentLocks as Locks } from '../../cloud/connected-store.mjs';
 export { default, TargetMailbox, OwnerCatalog, NodeMailbox, NodeTelemetry, SbaDeployment } from '../../cloud/worker.mjs';
 export class DeploymentLocks extends Locks {
@@ -37,6 +38,26 @@ export class ConnectedDeployment extends ConnectedStore {
   }
 }
 export class ConnectionVault extends Vault {
+  ssh(owner, op, input) {
+    if (this.env.TEST_SSH !== 'yes') return super.ssh(owner, op, input);
+    return sshAction(this, owner, op, input, this.simulate.bind(this));
+  }
+  simulate(host, key, { mode, plan }) {
+    if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
+    if (['probe','inspect'].includes(mode)) return { status:'ready' };
+    if (mode === 'apply') {
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY)');
+      this.ctx.storage.sql.exec('INSERT INTO calls VALUES(?)', plan.taskId);
+      if (plan.project === 'sb-lost') throw new Error('lost receipt');
+    }
+    return { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
+  }
+  async alarm() {
+    if (this.env.TEST_SSH !== 'yes') return super.alarm();
+    return runSshJob(this, this.simulate.bind(this), () => ({}));
+  }
+  async runPush() { await this.alarm(); }
+  rawPush() { return ['ssh_hosts','ssh_tasks'].map(table => this.ctx.storage.sql.exec('SELECT * FROM '+table).toArray()); }
   deploymentIndex(owner) {
     if (this.env.TEST_DENY_FULL_TASK_INDEX === 'yes') throw new Error('unexpected full deployment index');
     return super.deploymentIndex(owner);

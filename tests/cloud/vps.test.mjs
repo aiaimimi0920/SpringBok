@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './ssh-cases.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
 import { adminFixture } from './admin-fixture.mjs';

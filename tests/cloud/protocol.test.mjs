@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import { openProbeBridge } from '../../src/node-bridge/bridge.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const origin = 'https://control.example.invalid';
-const bundle = (await build({ entryPoints: [join(root, 'cloud/worker.mjs')], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers'] })).outputFiles[0].text;
+const bundle = (await build({ entryPoints: [join(root, 'cloud/worker.mjs')], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers', 'cloudflare:sockets'] })).outputFiles[0].text;
 test('actual workerd / SQLite / Node bridge persists delivery and refuses unsafe replay', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'springbok-workerd-'));
   const control = randomBytes(32).toString('hex'), node = randomBytes(32).toString('hex');

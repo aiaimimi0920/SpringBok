@@ -3,5 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "dependencies": { "jose": "6.3.1" }
+  "dependencies": {
+    "@workeryard/undershell": "0.2.0",
+    "jose": "6.3.1"
+  }
 }

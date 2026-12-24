@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { heartbeatFlags, heartbeatNode } from '../cloud/heartbeat-fixture.mjs';
 import { serviceBrowser, ready } from './service-fixture.mjs';
 
-const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes' });
+const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes', ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
 const { page, f } = b;
 try {
   const { roles: { execute: c } } = await heartbeatNode(f);
@@ -27,5 +27,22 @@ try {
   await click('预览任务'); await click('确认提交'); await region.getByText(/排队中/).waitFor();
   await click('撤回任务'); await region.getByText(/已撤回/).waitFor();
   assert.equal(b.requests.filter(r => r.path.endsWith('/vps/submit')).length, 1);
+  await page.goto('https://admin.example.invalid/settings');
+  const ssh = page.locator('#ssh-panel');
+  const press = name => ssh.getByRole('button',{name,exact:true}).click();
+  await page.locator('#ssh-toggle').click(); await press('添加 SSH 连接');
+  await ssh.getByLabel('SSH 连接名称').fill('Demo'); await ssh.getByLabel('公网地址').fill('example.org');
+  await ssh.getByLabel('主机指纹 SHA256').fill('SHA256:'+'B'.repeat(43));
+  await press('生成专用密钥'); await ssh.getByText(/^ssh-ed25519 /).waitFor();
+  await press('验证连接'); await ssh.getByText(/验证通过/).waitFor();
+  await ready(page); await page.locator('#ssh-toggle').click(); await press('新建 VPS 服务');
+  await ssh.getByLabel('镜像摘要 SHA256').fill(digests[0]); await press('预览 SSH 部署');
+  await ssh.getByText(/将创建独立数据卷/).waitFor();
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await ssh.getByLabel(/管理令牌/).fill(crypto.randomUUID()); await ssh.getByLabel(/API 密钥/).fill(crypto.randomUUID());
+  await press('确认 SSH 部署'); await ssh.getByText(/已排队|容器健康/).waitFor();
+  assert.equal(await ssh.locator('input[type=password]').count(),0);
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,1);
+  assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

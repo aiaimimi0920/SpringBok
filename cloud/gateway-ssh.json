@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "gateway-standalone",
+  "service": "gateway",
+  "repository": "ghcr.io/aiaimimi0920/gateway",
+  "source": "aiaimimi0920/Gateway",
+  "commit": "bb6bce1a5eedcbf52d8bae9d89eb497b4d70aba0",
+  "bundleDigest": "sha256:445dc5ef64aa73242607350f161c8b3d2c92cc636af3d18ff0413ff5e60457fe",
+  "dependencies": {
+    "postgres": "docker.io/library/postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+    "redis": "docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+  },
+  "files": [
+    "docker-compose.yml",
+    "postgres/initdb/001-gateway-schema.sql",
+    "postgres/initdb/002-gateway-bootstrap.sql",
+    "postgres/initdb/003-gateway-standalone-constraints.sql",
+    "postgres/initdb/004-gateway-key-cash.sql",
+    "postgres/initdb/005-gateway-refresh-authority.sql",
+    "postgres/initdb/006-gateway-luma-mcp-creation.sql",
+    "postgres/initdb/007-gateway-internal-model-probe-audits.sql",
+    "postgres/initdb/008-gateway-sap-response-receipts.sql",
+    "postgres/initdb/009-gateway-sap-response-mutations.sql",
+    "postgres/initdb/010-gateway-sap-response-route-pins.sql",
+    "postgres/initdb/011-gateway-sap-response-recovery.sql",
+    "postgres/initdb/012-gateway-sap-probe-evidence.sql"
+  ]
+}

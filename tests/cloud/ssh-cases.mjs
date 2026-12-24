@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { connectionsFixture } from './connections-fixture.mjs';
+
+const endpoint = { name:'Demo', host:'vps.example.org', port:22, username:'deploy', fingerprint:'SHA256:'+'B'.repeat(43) };
+const credentials = { management:crypto.randomUUID(), apiKey:crypto.randomUUID() };
+const image = 'sha256:'+'4'.repeat(64), image2 = 'sha256:'+'5'.repeat(64);
+async function setup(t) {
+  const { f } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
+  t.after(() => f.close());
+  const token = f.jwt(), { csrf, ownerId } = (await f.call('/api/admin/state',{token})).json();
+  const stub = async () => { const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS'); return ns.get(ns.idFromName(`connections/v1/${ownerId}`)); };
+  async function call(op='', body, status=200, extra={}) {
+    const result = await f.call('/api/admin/ssh'+op, { token, headers:{ 'x-csrf-token':csrf }, body, ...extra });
+    assert.equal(result.status,status,`${op}: ${result.text}`);
+    for (const value of [...Object.values(credentials),'PRIVATE KEY','"sealed"']) assert.ok(!result.text.includes(value));
+    return result.json();
+  }
+  const host = await call('/generate',endpoint);
+  assert.match(host.publicKey,/^ssh-ed25519 /); assert.equal(host.status,'pending');
+  const draft = (patch={}) => ({ connection:host.id, project:'sb-demo', port:4200, app:'gateway-standalone',
+    action:'install', image, taskId:crypto.randomUUID(), ...patch });
+  await call('/preview',draft(),409);
+  await call('/verify',{id:host.id,revision:1});
+  const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install'?credentials:null }; };
+  return { f, call, stub, host, draft, preview };
+}
+
+test('SSH owner, CSRF, key rotation, plan binding, collisions and no adoption', async t => {
+  const {f,call,host,draft,preview}=await setup(t);
+  await call('/generate',endpoint,403,{headers:{}});
+  await call('/generate',{...endpoint,host:'127.0.0.1'},409);
+  await call('/generate',{...endpoint,username:'root'},409);
+  await call('/preview',draft({project:'sb-conflict'}),409);
+  for(const patch of [{command:'id'},{action:'adopt'},{action:'update'},{project:'../demo'},{image:'latest'}]) await call('/preview',draft(patch),409);
+  assert.deepEqual((await call('',undefined,200,{token:f.jwt({sub:'other'})})).hosts,[]);
+  const plan=await preview();
+  await call('/submit',{...plan,plan:{...plan.plan,port:3200}},409);
+  await call('/submit',{...plan,credentials:{...credentials,apiKey:'x\nB=2'}},409);
+  await call('/rotate',{id:host.id,revision:2,credential:{privateKey:'-----BEGIN PRIVATE KEY-----',passphrase:'bad'}},409);
+  assert.equal((await call()).hosts[0].revision,2);
+  await call('/disable',{id:host.id,revision:2}); await call('/submit',plan,409);
+});
+
+test('SSH durable creation, CAS, encrypted inputs, exact history rollback and unknown reconciliation without replay', async t => {
+  const {f,call,stub,draft,preview}=await setup(t);
+  const submit = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  const a=await preview(), b=await preview();
+  await call('/submit',a); await call('/submit',a); await call('/submit',b,409);
+  const raw=JSON.stringify(await (await stub()).rawPush());
+  assert.ok(!raw.includes(credentials.apiKey) && !raw.includes('PRIVATE KEY'));
+  await (await stub()).runPush(); await (await stub()).runPush(); await f.restart();
+  assert.equal((await call()).instances[0].image,image);
+  await call('/preview',draft(),409); await call('/submit',b,409);
+  await submit(await preview({action:'update',image:image2}));
+  await call('/preview',draft({action:'rollback',image:'sha256:'+'1'.repeat(64)}),409);
+  await submit(await preview({action:'rollback'}));
+  await submit(await preview({action:'restart'})); await submit(await preview({action:'verify'}));
+  const lost=await preview({project:'sb-lost'}); await submit(lost); await call('/submit',lost);
+  assert.equal((await call()).tasks[0].status,'unknown');
+  await call('/preview',draft({project:'sb-lost'}),409);
+  await call('/reconcile',{taskId:lost.plan.taskId});
+  assert.equal((await call()).instances.length,2);
+  const cancel=await preview({project:'sb-cancel'}); await call('/submit',cancel);
+  await call('/cancel',{taskId:cancel.plan.taskId}); await (await stub()).runPush();
+  assert.equal((await call()).tasks[0].status,'cancelled');
+});

@@ -16,6 +16,7 @@
     "ENABLE_NODE_CREDENTIALS": "no",
     "ENABLE_NODE_CHANNEL": "no",
     "ENABLE_VPS_DEPLOYMENTS": "no",
+    "ENABLE_SSH_PUSH": "no",
     "ENABLE_NODE_HEARTBEAT": "no",
     "ENABLE_NODE_TELEMETRY": "no", "ENABLE_SBA": "no", "ENABLE_CONNECTIONS": "no", "ENABLE_CONNECTED_DEPLOYMENTS": "no",
     "ADMIN_EMAILS": "[\"vmjcv666@gmail.com\"]",

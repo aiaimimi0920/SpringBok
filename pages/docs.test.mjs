@@ -77,6 +77,7 @@ test('both audiences share references and tested examples', async () => {
   const site = await json('pages/site.json');
   for (const id of ['api','management-api','files','manifest','deployment','cloud-suite','lifecycle','vps','validation']) assert.equal(site.pages.find(p=>p.id===id).source,`ai-docs/${id}.md`);
   const vps = await readFile(resolve(root, 'ai-docs/vps.md'), 'utf8');
+  for (const text of ['ENABLE_SSH_PUSH', 'springbok.ssh.json', 'VPS_HTTP_APPS', '不扫描、导入、接管', 'gateway-standalone', '核对原任务']) assert.ok(vps.includes(text), text);
   for (const text of ['ENABLE_VPS_DEPLOYMENTS', 'springbok.vps.json', 'node-vps.mjs', 'unknown', 'composeFile', '不代表线上已启用']) assert.ok(vps.includes(text), text);
   const management = await readFile(resolve(root, 'ai-docs/management-api.md'), 'utf8');
   for (const text of ['SBA_MANAGEMENT_API', 'proofKey', '"expiresAt": null', '永久授权', '24 小时', 'sbm_', 'openManagementClient', '/api/v1/admin/session',

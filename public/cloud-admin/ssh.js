@@ -1,0 +1,163 @@
+const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像' };
+const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
+  executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', unknown:'结果未知，后续写入已阻止' };
+function el(tag, text = '', css = '') {
+  const node = document.createElement(tag); node.textContent = text; node.className = css; return node;
+}
+function button(text, click) {
+  const b = el('button', text); b.type = 'button'; b.onclick = click; return b;
+}
+function field(parent, title, type = 'text', value = '') {
+  const wrap = el('div', '', 'field'), label = el('label', title);
+  const input = el(Array.isArray(type) ? 'select' : 'input');
+  if (Array.isArray(type)) for (const [id, name] of type) input.add(new Option(name, id));
+  else { input.type = type; input.autocomplete = type === 'password' ? 'new-password' : 'off'; }
+  if (value !== '') input.value = value;
+  input.setAttribute('aria-label', title); label.append(input); wrap.append(label); parent.append(wrap); return input;
+}
+const target = host => `${host.name} · ${host.username}@${host.host}:${host.port}`;
+function connectionForm(panel, save, cancel, prior) {
+  const grid = el('div', '', 'form-grid'), controls = el('div', '', 'actions');
+  const name = prior ? null : field(grid, 'SSH 连接名称');
+  const host = prior ? null : field(grid, '公网地址');
+  const port = prior ? null : field(grid, 'SSH 端口', 'number', '22');
+  const user = prior ? null : field(grid, '部署用户', 'text', 'deploy');
+  const pin = prior ? null : field(grid, '主机指纹 SHA256');
+  const file = field(grid, 'SSH 私钥文件', 'file'), password = field(grid, '私钥口令', 'password');
+  const data = () => prior ? { id: prior.id, revision: prior.revision } : {
+    name: name.value.trim(), host: host.value.trim().toLowerCase(), port: Number(port.value),
+    username: user.value.trim(), fingerprint: pin.value.trim() };
+  const submit = button(prior ? '验证并轮换' : '验证并保存 SSH', () => {
+    const selected = file.files[0], passphrase = password.value;
+    password.value = ''; file.value = '';
+    save(prior ? 'rotate' : 'add', async () => {
+      if (!selected || selected.size > 12000) throw new Error('key');
+      return { ...data(), credential: { privateKey: await selected.text(), passphrase } };
+    });
+  });
+  controls.append(button('取消', cancel), submit);
+  if (!prior) controls.append(button('生成专用密钥', () => save('generate', data)));
+  panel.replaceChildren(el('h3', prior ? target(prior) : '添加 VPS / SSH'), grid, controls);
+  (name ?? file).focus();
+}
+
+function deploymentForm(panel, snapshot, review, cancel, instance) {
+  const grid = el('div', '', 'form-grid'), controls = el('div', '', 'actions');
+  const hosts = snapshot.hosts.filter(h => h.status === 'ready');
+  const connection = field(grid, 'SSH 目标', hosts.map(h => [h.id, target(h)]), instance?.connection);
+  const app = field(grid, 'VPS 应用', snapshot.profiles.map(p => [p.id,p.id]), instance?.profile.id);
+  const project = field(grid, 'Compose 项目', 'text', instance?.project ?? 'sb-gateway');
+  const port = field(grid, '回环端口', 'number', String(instance?.port ?? 4200));
+  for (const input of [connection, app, project, port]) input.disabled = !!instance;
+  const rollback = instance?.images.filter(d => d !== instance.image) ?? [];
+  const choices = instance ? ['verify','update','restart', ...(rollback.length ? ['rollback'] : [])] : ['install'];
+  const action = field(grid, 'VPS 操作', choices.map(a => [a,actions[a]]));
+  const image = field(grid, '镜像摘要 SHA256'), history = field(grid, '历史镜像', rollback.map(d => [d,d]));
+  action.onchange = () => {
+    history.parentElement.hidden = action.value !== 'rollback';
+    image.parentElement.hidden = !['install','update'].includes(action.value);
+  };
+  action.onchange();
+  controls.append(button('取消', cancel), button('预览 SSH 部署', () => review({
+    taskId: crypto.randomUUID(), connection: connection.value, project: project.value.trim(), port: Number(port.value),
+    app: app.value, action: action.value, image: action.value === 'rollback' ? history.value :
+      image.parentElement.hidden ? instance.image : image.value.trim(),
+  })));
+  panel.replaceChildren(grid, controls); (instance ? action : connection).focus();
+}
+
+export function sshPanel(session, page) {
+  document.getElementById('ssh-toggle')?.remove(); document.getElementById('ssh-panel')?.remove();
+  if (!session?.sshEnabled) return;
+  const settings = page === 'settings', panel = el('section'), content = el('fieldset'), notice = el('p');
+  const toggle = button(settings ? 'VPS / SSH 连接' : 'VPS / SSH 部署', () => {
+    if (panel.hidden) load(); else { panel.hidden = true; content.replaceChildren(); notice.textContent = ''; }
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+  });
+  toggle.id = 'ssh-toggle'; toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'ssh-panel');
+  panel.id = 'ssh-panel'; panel.hidden = true; notice.setAttribute('role','status');
+  panel.append(notice,content); document.querySelector('.status-line').after(panel);
+  document.querySelector(settings ? '.page-heading' : '.page-heading .service-actions').append(toggle);
+  let snapshot;
+  async function call(op, body) {
+    if (!panel.isConnected) throw new Error('stale');
+    const result = await fetch('/api/admin/ssh' + (op ? '/' + op : ''), { credentials:'same-origin', redirect:'error',
+      signal:AbortSignal.timeout(60000), ...(body ? { method:'POST', headers:{'content-type':'application/json','x-csrf-token':session.csrf},body:JSON.stringify(body) } : {}) });
+    if (!result.ok) throw new Error('unconfirmed');
+    const data = await result.json(); if (data.owner !== session.ownerId || !panel.isConnected) throw new Error('owner');
+    return data;
+  }
+  async function perform(run, taskId) {
+    if (toggle.disabled || !panel.isConnected) return;
+    content.disabled = toggle.disabled = true; panel.hidden = false; notice.textContent = '处理中…'; notice.dataset.tone = '';
+    try { await run(); notice.textContent = ''; }
+    catch {
+      content.replaceChildren(button('重新读取', load)); notice.dataset.tone = 'error';
+      notice.textContent = taskId ? `提交结果未确认，请核对原任务 ${taskId}` : 'SSH 操作未确认，请核对连接、权限和部署条件。';
+    } finally { content.disabled = toggle.disabled = false; }
+  }
+  async function refresh() { snapshot = await call(); render(); }
+  function load() { return perform(refresh); }
+  function save(op, body, id) {
+    return perform(async () => { await call(op, typeof body === 'function' ? await body() : body); await refresh(); }, id);
+  }
+  function review(draft) {
+    return perform(async () => {
+      const { plan, expiresAt, confirmation } = await call('preview', draft);
+      const host = snapshot.hosts.find(h => h.id === plan.connection && h.revision === plan.revision);
+      if (!host || plan.taskId !== draft.taskId || plan.image !== draft.image) throw new Error('stale');
+      const cancel = button('取消预览', render), controls = el('div','','actions');
+      content.replaceChildren(el('h3',`${actions[plan.action]} · ${target(host)}`), el('p',host.fingerprint),
+        el('p',`${plan.project} · 127.0.0.1:${plan.port} · ${plan.profile.repository}@${plan.image}`));
+      if (plan.previous) content.append(el('p','当前镜像 '+plan.previous));
+      let keys;
+      if (plan.action === 'install' && plan.profile.service === 'gateway') {
+        content.append(el('p','将创建独立数据卷、PostgreSQL、Redis 与 Gateway。'));
+        const grid = el('div','','form-grid'); content.append(grid);
+        keys = [field(grid,'管理令牌（32–128 位）','password'), field(grid,'API 密钥（32–128 位）','password')];
+      } else if (plan.action !== 'verify') content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
+      controls.append(cancel, button('确认 SSH 部署', () => {
+        if (Date.now() >= expiresAt) { render(); notice.textContent = '预览已过期'; return; }
+        const credentials = keys ? { management:keys[0].value, apiKey:keys[1].value } : null;
+        if (keys && (credentials.management === credentials.apiKey || keys.some(k => !/^[a-zA-Z0-9_-]{32,128}$/.test(k.value)))) {
+          notice.textContent = '密钥必须不同，限 32–128 位字母、数字、下划线或短横线。'; return;
+        }
+        content.replaceChildren(); save('submit', { plan, expiresAt, confirmation, credentials }, plan.taskId);
+      }));
+      content.append(el('p',`${plan.taskId} · ${new Date(expiresAt).toLocaleTimeString()} 到期`), controls);
+      requestAnimationFrame(() => cancel.focus());
+    });
+  }
+  function render() {
+    const controls = el('div','','actions'); controls.append(button('刷新 SSH', load)); content.replaceChildren(controls);
+    if (settings) {
+      controls.append(button('添加 SSH 连接', () => connectionForm(content, save, render)));
+      for (const h of snapshot.hosts) {
+        const ref = { id:h.id, revision:h.revision }, tools = el('div','','actions');
+        content.append(el('h3',`${target(h)} · ${states[h.status]}`),el('p',h.fingerprint));
+        if (h.publicKey) content.append(el('code',h.publicKey));
+        tools.append(button('验证连接', () => save('verify', ref)),button('轮换私钥', () => connectionForm(content, save, render, h)));
+        if (h.status !== 'disabled') tools.append(button('停用 SSH', () => {
+          content.replaceChildren(el('p',`停用 ${target(h)}？`),button('取消',render),button('确认停用',() => save('disable', ref)));
+        }));
+        content.append(tools);
+      }
+      return;
+    }
+    const ready = snapshot.hosts.filter(h => h.status === 'ready');
+    if (ready.length) controls.append(button('新建 VPS 服务', () => deploymentForm(content,snapshot,review,render)));
+    else content.append(el('p','暂无已验证的 SSH 连接'));
+    for (const item of snapshot.instances) {
+      const host = snapshot.hosts.find(h => h.id === item.connection);
+      content.append(el('h3',`${item.project} · ${host.name} · 127.0.0.1:${item.port}`),el('p',item.image));
+      if (host.status === 'ready') content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,item)));
+    }
+    for (const { plan, status, created } of snapshot.tasks) {
+      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]} · ${states[status]} · ${plan.taskId}`));
+      if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
+      if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {
+        content.append(button('核对原任务', () => save('reconcile',{taskId:plan.taskId})));
+      }
+    }
+  }
+}

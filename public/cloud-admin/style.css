@@ -56,6 +56,10 @@ section > p { color: var(--neuro-text-muted); font-size: 13px; }
 .section-heading .index { color: var(--neuro-text-muted); font: 12px ui-monospace, Consolas, monospace; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
 .page-heading .actions { margin: 0; }
+#ssh-panel { margin-bottom: 20px; overflow-wrap: anywhere; }
+#ssh-panel fieldset, #ssh-panel input, #ssh-panel select { min-width: 0; max-width: 100%; }
+#ssh-panel label { display: grid; gap: 6px; min-width: 0; }
+#ssh-panel [role=status]:empty { display: none; }
 .status-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin: 0 0 22px; border: 1px solid var(--neuro-line); border-left: 2px solid var(--neuro-info-blue); background: var(--neuro-surface); border-radius: 4px; font-size: 13px; }
 .status-line p { margin: 0; }
 [role=status]:empty { display: none; }

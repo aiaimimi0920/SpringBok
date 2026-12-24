@@ -1,3 +1,4 @@
+import { sshPanel } from './ssh.js';
 const $ = id => document.getElementById(id);
 let session = null, rows = null, generation = 0, controller = null, busy = false, pendingRefresh = false, pendingDisable = null, pendingRotate = null, returnFocus = null;
 const states = { verified: '只读验证通过', failed: '验证失败，不可用', disabled: '已停用', unavailable: '不可用于新部署（上次只读验证通过）' };
@@ -67,6 +68,7 @@ function restoreTriggerFocus() {
   target?.focus();
 }
 function invalidate() {
+  sshPanel(null);
   generation++; controller?.abort(); controller = null; session = null; rows = null; pendingRefresh = false; clearSecret(); pendingDisable = null; pendingRotate = null; returnFocus = null;
   if ($('connection-disable-dialog').open) $('connection-disable-dialog').close();
   if ($('connection-rotate-dialog').open) $('connection-rotate-dialog').close();
@@ -79,6 +81,7 @@ async function refresh() {
     if (!response.ok) throw new Error('身份验证失败，请重新登录');
     const value = await response.json(); if (version !== generation) return;
     session = value; $('connection-identity').textContent = `管理员：${value.email}`;
+    sshPanel(value, 'settings');
     if (!value.connectionsEnabled) { notice('连接管理尚未启用：需要服务端凭据加密密钥和存储配置', 'warning'); return; }
     const fresh = await readRows(controller.signal); if (version !== generation) return;
     rows = fresh; render(); notice('连接已刷新');

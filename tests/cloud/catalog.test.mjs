@@ -111,7 +111,7 @@ test('server and receipt caps reject new writes without pruning reads or idempot
 
 test('catalog toggle preserves data; future schema, missing tables, metadata and columns fail closed across restart', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'springbok-catalog-schema-'));
-  const bundle = (await build({ entryPoints: [fileURLToPath(new URL('./catalog-storage-fixture.mjs', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers'] })).outputFiles[0].text;
+  const bundle = (await build({ entryPoints: [fileURLToPath(new URL('./catalog-storage-fixture.mjs', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'browser', external: ['cloudflare:workers', 'cloudflare:sockets'] })).outputFiles[0].text;
   const options = { modules: true, script: bundle, compatibilityDate: '2026-07-30', host: '127.0.0.1', port: 0,
     durableObjects: { REGISTRY: { className: 'TestCatalog', useSQLite: true } }, resourcePersistencePath: join(directory, 'state'),
     telemetry: { enabled: false }, cf: false, bindings: { ENABLE_ADMIN: 'yes', ENABLE_CATALOG: 'yes' } };

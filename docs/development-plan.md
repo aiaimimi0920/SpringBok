@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+**VPS-03 · Codex（本地实现，默认关闭）**：SSH 主动推送支持公网直连或 [Google Cloud IAP](../ai-docs/vps.md)，专用服务账号加密托管，可独立轮换；精确核对仓库、摘要及 Linux 架构后复用 Docker 缓存。只管理自建实例。协议、保险库与任务测试、workerd 直连及模拟 IAP 的 Paramiko 握手、Chrome 窄屏和四页回归、模拟 Docker 与 Gateway 跨仓渲染通过。Windows 云测 320 通过、25 失败（含 Linux 限定），Linux 本地 LF 合同 474 通过、14 跳过、1 失败（缺 systemd-analyze），完整结果见 PR。未发布、未配置 IAM 或 SSH 账号、未切换现有服务。下一步另获授权后验证真实 Workers 至 IAP 链路、部署用户的镜像权限和隔离新栈。
+
 **SBA-NA-01 · Codex（本地实现）**：NAccount 沿用已支持 pipeline 的固定 Windows 执行器；允许运维方按单仓单环境[选择全量制品](../ai-docs/validation.md)，保留预检、索引和签名前复核。其他目标不变，不重放任务。主线和现网基线叠加改动各通过定向 11 项，文档 6 项、示例及 13 页构建通过。Windows 全量单测 356 通过、114 失败、17 跳过（含 Linux 限定、文件校验和挂起后终止的 HTTP 夹具），云测 319 通过、25 失败（节点、凭据和日志等），Linux 以 PR 检查为准。下一步核对上线范围、原实例更新回执和独立验证，不能据此推断真实登录与邮件通过。
 
 **VPS-02 · Codex（本地实现，默认关闭）**：管理员配置加密 SSH 连接，控制面主动推送受限 Compose 部署；从零创建 Gateway 与依赖，只管理平台自己创建的实例，不发现、导入或覆盖手工部署。见 [VPS 与 Compose](../ai-docs/vps.md)。本地 workerd 回环 SSH 已核对生成密钥和错误指纹拒绝；合成身份与模拟 Docker 覆盖写前持久化、冲突、更新、回滚与断线核对，Chrome 窄屏和四页回归、Gateway 配置渲染及 35 项部署打包测试、文档 6 项、示例与 13 页构建通过。Linux 合同容器缺 systemd-analyze，Windows 云测含 Linux 专属失败，完整结果查 PR。未发布控制面或连接生产。下一步另行评估 SSH 依赖与出站限制、确认 GHCR 权限和镜像摘要（本机匿名查询 403），获授权后在隔离 VPS 验证真实启动与业务链路。

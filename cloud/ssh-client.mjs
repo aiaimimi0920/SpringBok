@@ -1,4 +1,5 @@
-import { connect } from '@workeryard/undershell/workers';
+import { connect, SshClient } from '@workeryard/undershell/workers';
+import { openIap } from './ssh-iap.mjs';
 import { checkVps } from './vps-contract.mjs';
 import { remoteCommand } from './ssh-remote.mjs';
 
@@ -12,14 +13,21 @@ export async function generateKey() {
     publicKey: `ssh-ed25519 ${encode([...prefix, ...raw])} springbok` };
 }
 
-export async function executeSsh(connection, credential, payload) {
+export async function executeSsh(connection, credential, payload, transport) {
   const { host, port, username, fingerprint } = connection;
-  let client;
+  let client, socket;
   try {
-    client = await connect({ host, port, username, hostKeyFingerprint: fingerprint,
+    const options = { username, hostKeyFingerprint: fingerprint,
       auth: { kind: 'privateKey', privateKey: credential.privateKey, passphrase: credential.passphrase || undefined },
-      timeoutMs: 12000, keepalive: { intervalMs: 15000, maxMissed: 3 } });
-  } catch { return { status: 'unstarted' }; }
+      timeoutMs: 12000, keepalive: { intervalMs: 15000, maxMissed: 3 } };
+    if (connection.iap) {
+      socket = await openIap(connection.iap, credential.serviceAccount, transport);
+      client = await SshClient.connect({ socket, ...options });
+    } else client = await connect({ host, port, ...options });
+  } catch {
+    await socket?.close();
+    return { status: 'unstarted' };
+  }
   try {
     const result = await client.exec(remoteCommand, { stdin: JSON.stringify(payload), maxOutputBytes: 1024,
       signal: AbortSignal.timeout(payload.mode === 'apply' ? 480000 : 25000) });

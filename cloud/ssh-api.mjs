@@ -17,7 +17,7 @@ export async function sshRequest(request, env, session, readBody) {
   try {
     const op = match[1] ?? 'list', owner = session.actor;
     const vault = env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${owner}`));
-    const input = match[1] ? await readBody(request, 16384) : null;
+    const input = match[1] ? await readBody(request, ['add','rotate'].includes(op) ? 24576 : 16384) : null;
     if (op === 'submit') {
       exact(input, ['plan','expiresAt','confirmation','credentials']);
       const { plan, expiresAt, confirmation } = input;

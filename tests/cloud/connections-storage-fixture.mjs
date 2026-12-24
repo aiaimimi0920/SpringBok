@@ -43,6 +43,7 @@ export class ConnectionVault extends Vault {
     return sshAction(this, owner, op, input, this.simulate.bind(this));
   }
   simulate(host, key, { mode, plan }) {
+    if (!!host.iap !== !!key.serviceAccount || key.serviceAccount?.private_key_id === 'b'.repeat(40)) throw new Error('identity');
     if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
     if (['probe','inspect'].includes(mode)) return { status:'ready' };
     if (mode === 'apply') {

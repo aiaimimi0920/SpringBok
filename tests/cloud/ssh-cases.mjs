@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectionsFixture } from './connections-fixture.mjs';
+import { accountFixture, iap } from '../iap-fixture.mjs';
 
 const endpoint = { name:'Demo', host:'vps.example.org', port:22, username:'deploy', fingerprint:'SHA256:'+'B'.repeat(43) };
 const credentials = { management:crypto.randomUUID(), apiKey:crypto.randomUUID() };
@@ -13,7 +14,7 @@ async function setup(t) {
   async function call(op='', body, status=200, extra={}) {
     const result = await f.call('/api/admin/ssh'+op, { token, headers:{ 'x-csrf-token':csrf }, body, ...extra });
     assert.equal(result.status,status,`${op}: ${result.text}`);
-    for (const value of [...Object.values(credentials),'PRIVATE KEY','"sealed"']) assert.ok(!result.text.includes(value));
+    for (const value of [...Object.values(credentials),'PRIVATE KEY','"sealed"','gserviceaccount.com','serviceAccount']) assert.ok(!result.text.includes(value));
     return result.json();
   }
   const host = await call('/generate',endpoint);
@@ -25,6 +26,39 @@ async function setup(t) {
   const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install'?credentials:null }; };
   return { f, call, stub, host, draft, preview };
 }
+
+test('IAP target isolation, encrypted identity, rotation CAS and deployment after restart', async t => {
+  const { f,call,stub,preview } = await setup(t);
+  const { account } = await accountFixture();
+  const { host, ...common } = endpoint;
+  const input = { ...common, iap, serviceAccount:account };
+  for (const patch of [{host},{port:2222},{iap:{...iap,project:'../fake'}},{iap:{...iap,zone:'bad'}},
+    {iap:{...iap,instance:'a/b'}},{iap:{...iap,interface:'nic1'}},{serviceAccount:undefined}]) {
+    await call('/generate',{...input,...patch},409);
+  }
+  await call('/generate',{...endpoint,serviceAccount:account},409);
+  await call('/generate',input,403,{headers:{}});
+  const row = await call('/generate',input);
+  assert.deepEqual(row.iap,iap); assert.equal(row.host,undefined);
+  await call('/generate',input,409);
+  await f.restart();
+  const ref = { id:row.id,revision:1 };
+  await call('/verify',ref);
+  const pending = await preview({connection:row.id});
+  ref.revision = 2;
+  await call('/rotate',ref,409);
+  await call('/rotate',{...ref,serviceAccount:{...account,private_key_id:'b'.repeat(40)}},409);
+  const next = await call('/rotate',{...ref,serviceAccount:{...account,private_key_id:'c'.repeat(40)}});
+  assert.equal(next.publicKey,row.publicKey); assert.equal(next.revision,3);
+  await call('/submit',pending,409);
+  await call('/submit',await preview({connection:row.id})); await (await stub()).runPush();
+  assert.equal((await call()).instances[0].connection,row.id);
+  const raw = JSON.stringify(await (await stub()).rawPush());
+  for (const value of [account.client_email,'PRIVATE KEY','private_key_id','serviceAccount']) assert.ok(!raw.includes(value));
+  const rotated = await call('/rotate',{id:row.id,revision:3,credential:{privateKey:'-----BEGIN PRIVATE KEY-----',passphrase:''}});
+  assert.equal(rotated.publicKey,null);
+  await call('/disable',{id:row.id,revision:4});
+});
 
 test('SSH owner, CSRF, key rotation, plan binding, collisions and no adoption', async t => {
   const {f,call,host,draft,preview}=await setup(t);

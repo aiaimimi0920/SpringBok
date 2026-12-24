@@ -1,16 +1,30 @@
 # 在已有 Linux VPS 上部署 Compose 服务
 
-控制面运行在 Cloudflare Workers，容器运行在 VPS。公网服务器优先使用 SSH 推送；没有入站连接时另有节点出站通道。两者独立开关，默认关闭，不代表线上已启用。它们与 [SBA 部署声明](deployment.md) 并列，不使用 GitHub Actions 传递私钥，不要求 Cloudflare 业务资源。
+控制面运行在 Cloudflare Workers，容器运行在 VPS。控制面可主动发起 SSH 推送（公网直连或 Google Cloud IAP），无需 VPS 轮询；另有独立的节点出站通道。SSH 推送与节点通道分别开关，默认关闭，不代表线上已启用。它们与 [SBA 部署声明](deployment.md) 并列，不使用 GitHub Actions 传递私钥，不要求 Cloudflare 业务资源。
 
 ## SSH 推送：从零部署
 
 只管理 SpringBok 创建的项目。不扫描、导入、接管或覆盖已有服务。服务器已有手动部署时，应使用不同项目和空闲回环端口；旧服务、数据迁移、代理切流及下线均由管理员另外安排。不要把旧项目改名或复制标记冒充新实例。
 
 1. 在有 `CONNECTIONS` SQLite Durable Object 的控制面启用 `ENABLE_ADMIN=yes`、`ENABLE_CONNECTIONS=yes`、`ENABLE_SSH_PUSH=yes`，按原连接保险库要求绑定 `CONNECTIONS_ENCRYPTION_KEY`。不需要节点加入、轮询、SBA 执行器或 GitHub token。入口仅限 Access 登录的管理员，部署 key、管理 key 和机器委托均不授权 SSH。
-2. 准备公网可达且不经 Cloudflare 反向代理的 SSH 地址。Linux 主机需 `/usr/bin/python3`（3.9+）、`/usr/bin/docker`、本地 Docker 套接字和 Compose 2.20+。使用独立非 root 账号，主目录可写，镜像仓库权限由主机维护。Docker 套接字接近主机管理员权限，不能把应用或普通用户视为可信部署人。
-3. 在“连接设置 → VPS / SSH 连接”填主机名或公网 IPv4、端口、用户及独立核实的 SSH 主机 `SHA256:` 指纹。生成专用 Ed25519 密钥后，仅将显示的公钥加入该账号并验证；也可导入专用私钥文件和可选口令。建议限制转发和 PTY。主机密钥不匹配时停止，不接受首次连接自动信任。轮换须在同一目标验证新私钥，失败不覆盖旧凭据。停用不撤销服务器公钥。密钥和口令只在控制面加密托管，不回显、不写日志或应用文件。
+2. Linux 主机需 `/usr/bin/python3`（3.9+）、`/usr/bin/docker`、本地 Docker 套接字和 Compose 2.20+。使用独立非 root 账号，主目录可写，镜像仓库权限由主机维护。Docker 套接字接近主机管理员权限，不能把应用或普通用户视为可信部署人。
+3. 在“连接设置 → VPS / SSH 连接”选通道。公网直连填不经 Cloudflare 反向代理的主机名或公网 IPv4、端口；Google Cloud IAP 按下节填写目标。两者都要填部署用户及独立核实的 SSH 主机 `SHA256:` 指纹。生成专用 Ed25519 密钥后，仅将显示的公钥加入该账号并验证；也可导入专用私钥文件和可选口令。建议限制转发和 PTY。主机密钥不匹配时停止，不接受首次连接自动信任。轮换须在同一目标验证新凭据，失败不覆盖旧凭据。停用不撤销服务器公钥。密钥和口令只在控制面加密托管，不回显、不写日志或应用文件。
 4. 在“服务 → VPS / SSH 部署 → 新建 VPS 服务”选择目标、应用、新项目名（`sb-` 加小写字母开头的 1–31 位小写字母、数字或连字符）、回环端口（1024–65535）和已独立核对来源、架构与兼容性的 `sha256:` 镜像摘要。预览只做检查；两分钟内确认，确认绑定登录会话、连接版本、任务、配置和实例历史。任务排队时可以撤回；刷新 SSH 查看回执。
 5. 只在有健康回执的原实例上核验、重启、更新或明确选择历史成功摘要回滚。执行前核对目录标记、文件摘要、容器 ID、标签、端口、健康及原镜像。手工改动、丢失标记或依赖不健康时停止。镜像回滚不回滚数据；先备份并检查迁移兼容性。容器健康不等于业务验收。
+
+### Google Cloud IAP
+
+适用于只允许 IAP 转发 SSH 的 Compute Engine 虚拟机。不需要公网 SSH 或在主机安装 SpringBok 代理。管理员先按 [IAP TCP 转发文档](https://cloud.google.com/iap/docs/using-tcp-forwarding) 准备目标防火墙与专用服务账号，限制 `roles/iap.tunnelResourceAccessor` 到目标虚拟机和 `destination.port == 22`，不要授予项目管理权。IAP 只提供网络通道；主机仍需允许部署用户使用该 SSH 公钥登录。SpringBok 不配置 IAM、OS Login 或防火墙。
+
+选择 Google Cloud IAP，填写项目 ID、可用区（如 `us-central1-a`）、虚拟机名称，固定 `nic0:22`。选择专用服务账号的 `service_account` JSON（默认 Google 域、RSA PKCS#8，2048–4096 位，文件最多 8 KiB），不要使用个人 gcloud 登录缓存。若组织禁止服务账号密钥，请勿绕过策略。控制面只加密保存签名所需字段与 SSH 凭据，绑定管理员、连接、目标、用户和指纹；每次连接临时换取访问令牌，不把 Google 身份传给主机。轮换凭据时可单独选择服务账号 JSON、SSH 私钥或同时选择两者。仅更换服务账号保留 SSH 公钥；旧密钥与权限需在 Google 侧另行撤销。
+
+该通道使用 IAP v4 WebSocket 协议，依赖 Workers 出站升级和 Google 端协议兼容。认证、协商或主机指纹失败不回退公网，隧道断开不自动续连或重放命令。开发回环只模拟 IAP，不证明实际租户或线上网络可用。
+
+### 镜像缓存与私有仓库
+
+首次部署、更新和回滚按完整 `仓库@sha256:摘要` 检查 Docker 本地镜像，确认 `RepoDigests` 和 Docker 服务端的 Linux OS/架构匹配后直接使用，不联系镜像仓库。首次部署也检查依赖。找不到时只拉取该固定引用并重新核验；摘要、架构不符或拉取失败时不创建项目目录、不执行 Compose。不会退回版本标签或 `latest`。预览不拉取镜像，也不保证执行时仓库可读。
+
+私有 GHCR 镜像未命中缓存时，部署用户需预先配置仅能读取目标包的 Docker 凭据。其他用户曾登录不代表该用户有权限。SpringBok 不收取仓库令牌，不执行 `docker login`，也不拷贝其他账号的 Docker 配置。缓存只复用镜像，不复用旧容器、目录或数据卷。
 
 ### Gateway 首次启动
 
@@ -30,7 +44,7 @@
 
 同一管理员一次执行一个推送。控制面在 SQLite 记录写入意图后才执行；SSH 断开、回执异常或写入未确认时保留 `unknown` 并阻止该项目继续写入。超过 15 分钟的中断任务可手动选择“核对原任务”。核对只接受原任务的完成文件和匹配的现场状态，绝不重新部署。没有可靠回执、首次启动部分失败或主机发生漂移时保留现场，人工排查；不自动清理或强行解锁。只在确认写入前失败时才显示未执行，镜像缓存可能已经下载。禁用入口不是撤销已开始的写入。
 
-锁定的 SSH 客户端 `@workeryard/undershell` 仍为实验版本；生产启用前需另行评估依赖、主机密钥算法、Worker 限额、出站连通性和备份恢复。开发验证：`node --test tests/cloud/vps.test.mjs tests/ssh-remote.test.mjs`、`node tests/browser/vps.mjs`。可选 `node tests/cloud/ssh-loopback.mjs` 需要本地 Python 和 Paramiko，仅做回环握手；`GATEWAY_DEPLOY_DIR` 指向受信 Gateway 的 `deploy` 可核对跨仓文件并隔离渲染。模拟 Docker 和合成身份不证明生产部署成功。
+锁定的 SSH 客户端 `@workeryard/undershell` 仍为实验版本；生产启用前需另行评估依赖、主机密钥算法、Worker 限额、出站连通性和备份恢复。开发验证：`node --test tests/cloud/vps.test.mjs tests/ssh-iap.test.mjs tests/ssh-remote.test.mjs`、`node tests/browser/vps.mjs`。可选 `node tests/cloud/ssh-loopback.mjs` 需要本地 Python 和 Paramiko，覆盖直连与模拟 IAP 的回环 SSH；`GATEWAY_DEPLOY_DIR` 指向受信 Gateway 的 `deploy` 可核对跨仓文件并隔离渲染。模拟 Docker 和合成身份不证明生产部署成功。
 
 ## 可选：节点主动领取
 

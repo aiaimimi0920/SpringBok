@@ -3,6 +3,7 @@ import { isUuid } from './catalog-contract.mjs';
 import { checkVps as need, same } from './vps-contract.mjs';
 import { openToken, sealToken } from './connections-crypto.mjs';
 import { generateKey } from './ssh-client.mjs';
+import { serviceIdentity } from './ssh-iap-auth.mjs';
 
 export function initialize(vault, owner) {
   vault.guard(owner);
@@ -17,7 +18,17 @@ export function initialize(vault, owner) {
   return sql;
 }
 
-const endpoint = ({ host, port, username, fingerprint }) => {
+const endpoint = ({ host, iap, port, username, fingerprint }) => {
+  need(typeof username === 'string' && /^[a-z_][a-z0-9_-]{0,31}$/.test(username) && username !== 'root');
+  need(typeof fingerprint === 'string' && /^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint));
+  if (iap !== undefined) {
+    exact(iap, ['project','zone','instance']);
+    const { project, zone, instance } = iap;
+    need(host === undefined && port === 22 && typeof project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project));
+    need(typeof zone === 'string' && zone.length <= 63 && /^[a-z]+-[a-z]+[0-9]+-[a-z]$/.test(zone));
+    need(typeof instance === 'string' && /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(instance));
+    return { iap:{ project, zone, instance }, port, username, fingerprint };
+  }
   need(typeof host === 'string' && host.length <= 253 && /^[a-z0-9.-]+$/.test(host) &&
     host.includes('.') && host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
     new URL('https://' + host).hostname === host && !host.endsWith('.localhost'));
@@ -27,8 +38,6 @@ const endpoint = ({ host, port, username, fingerprint }) => {
       !(a === 172 && b >= 16 && b <= 31) && !(a === 100 && b >= 64 && b <= 127));
   }
   need(Number.isInteger(port) && port > 0 && port <= 65535 && port !== 25);
-  need(typeof username === 'string' && /^[a-z_][a-z0-9_-]{0,31}$/.test(username) && username !== 'root');
-  need(typeof fingerprint === 'string' && /^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint));
   return { host, port, username, fingerprint };
 };
 const binding = row => ({ id: row.id, provider: 'ssh', target: JSON.stringify(endpoint(row)) });
@@ -56,28 +65,38 @@ function secret(value) {
 
 export async function changeHost(vault, owner, sql, op, input, execute) {
   const adding = ['add','generate'].includes(op);
-  exact(input, [...(adding ? ['name','host','port','username','fingerprint'] : ['id','revision']),
-    ...(['rotate','add'].includes(op) ? ['credential'] : [])]);
-  if (adding) need(typeof input.name === 'string' && /^[\p{L}\p{N} ._-]{1,48}$/u.test(input.name) && input.name.trim() === input.name);
   const prior = adding ? null : hostRow(sql, input.id);
+  const iap = adding ? Object.hasOwn(input, 'iap') : !!prior.meta.iap;
+  const replaceIdentity = iap && (adding || (op === 'rotate' && Object.hasOwn(input,'serviceAccount')));
+  const replaceSsh = op === 'add' || (op === 'rotate' && (!replaceIdentity || Object.hasOwn(input,'credential')));
+  exact(input, [...(adding ? ['name',iap ? 'iap' : 'host','port','username','fingerprint'] : ['id','revision']),
+    ...(replaceIdentity ? ['serviceAccount'] : []), ...(replaceSsh ? ['credential'] : [])]);
+  if (adding) need(typeof input.name === 'string' && /^[\p{L}\p{N} ._-]{1,48}$/u.test(input.name) && input.name.trim() === input.name);
   const meta = adding ? { id: crypto.randomUUID(), name: input.name, ...endpoint(input), revision: 1, publicKey: null }
     : { ...prior.meta, revision: prior.meta.revision + 1 };
   if (prior) need(prior.meta.revision === input.revision);
   let sealed = prior?.sealed;
   if (op === 'disable') meta.status = 'disabled';
   else {
-    let credential;
+    const reuse = op === 'verify' || (op === 'rotate' && iap && !(replaceIdentity && replaceSsh));
+    const credential = reuse ? await unlock(vault, owner, prior) : {};
+    if (replaceIdentity) credential.serviceAccount = await serviceIdentity(input.serviceAccount);
+    if (replaceSsh) {
+      Object.assign(credential, secret(input.credential));
+      meta.publicKey = null;
+    }
     if (op === 'generate') {
       const key = await generateKey(); meta.publicKey = key.publicKey;
-      credential = { privateKey: key.privateKey, passphrase: '' }; meta.status = 'pending';
-    } else {
-      credential = op === 'verify' ? await unlock(vault, owner, prior) : secret(input.credential);
-      if (op === 'rotate') meta.publicKey = null;
+      Object.assign(credential, { privateKey: key.privateKey, passphrase: '' }); meta.status = 'pending';
+    }
+    const serialized = JSON.stringify(credential);
+    need(new TextEncoder().encode(serialized).length <= 16984);
+    if (op !== 'generate') {
       const ready = (await execute(meta, credential, { mode: 'probe' })).status === 'ready';
       need(ready || op === 'verify');
       meta.status = ready ? 'ready' : 'failed';
     }
-    sealed = await sealToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, binding(meta), JSON.stringify(credential));
+    sealed = await sealToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, binding(meta), serialized);
   }
   vault.ctx.storage.transactionSync(() => {
     if (prior) {
@@ -86,7 +105,8 @@ export async function changeHost(vault, owner, sql, op, input, execute) {
       sql.exec('UPDATE ssh_hosts SET meta=?,sealed=? WHERE id=?', JSON.stringify(meta), sealed, meta.id);
     } else {
       const all = hosts(sql);
-      need(all.length < 32 && !all.some(row => row.host === meta.host && row.port === meta.port && row.username === meta.username));
+      need(all.length < 32 && !all.some(row => same(row.iap, meta.iap) && row.host === meta.host &&
+        row.port === meta.port && row.username === meta.username));
       sql.exec('INSERT INTO ssh_hosts VALUES(?,?,?)', meta.id, JSON.stringify(meta), sealed);
     }
   });

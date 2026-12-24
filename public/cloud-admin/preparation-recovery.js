@@ -19,7 +19,9 @@ export function supersedeUpdate(state, trigger, { element, request, refresh, not
   dialog.oncancel = event => { if (submitting) event.preventDefault(); };
   dialog.onclose = () => {
     dialog.remove();
-    if (trigger.isConnected && current()) { trigger.disabled = false; trigger.focus(); }
+    if (!current()) return;
+    const target = trigger.isConnected ? trigger : document.querySelector(`[data-focus-key="${CSS.escape(trigger.dataset.focusKey)}"]`);
+    if (target) { target.disabled = false; target.focus({ preventScroll: true }); }
   };
   sha.oninput = () => { review.disabled = !/^[a-f0-9]{40}$/.test(sha.value.trim()); message.textContent = ''; };
   review.onclick = async () => {

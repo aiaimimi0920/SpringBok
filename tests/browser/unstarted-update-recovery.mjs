@@ -44,7 +44,12 @@ try {
   await input.fill(updatedSha); await review.click();
   await page.waitForFunction(() => !document.querySelector('dialog[open] input').disabled);
   assert.ok(await dialog.getByRole('status').innerText());
+  // Usage and visibility refreshes can replace the entire list behind the modal.
+  const original = await open.elementHandle();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+  await page.waitForFunction(button => !button.isConnected, original);
   await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.dataset.focusKey?.endsWith('/supersede'));
   assert.equal(await open.evaluate(button => button === document.activeElement), true);
   await open.click(); await input.fill(draft.sourceSha); await review.click();
   const confirm = dialog.getByRole('button', { name: '确认替换并升级' });

@@ -20,7 +20,11 @@ export function preflightRule(raw, repository) {
     const names = new Set(), ids = new Set();
     for (const rule of policy.repositories) {
       const scoped = Object.hasOwn(rule,'environment');
-      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha', ...(scoped ? ['environment'] : [])]);
+      const multi = Object.hasOwn(rule,'environments');
+      exactSba(rule, ['repository', 'repositoryId', 'workflowId', 'workflowBlobSha', ...(scoped ? ['environment'] : multi ? ['environments'] : [])]);
+      requireSba(!multi || (policy.mode === 'selected' && Array.isArray(rule.environments) &&
+        rule.environments.length > 0 && rule.environments.length <= 32 && rule.environments.every(validEnvironment) &&
+        new Set(rule.environments).size === rule.environments.length));
       requireSba(!scoped || (policy.mode === 'selected' && validEnvironment(rule.environment)));
       requireSba(serviceRepository(rule.repository) && positive(rule.repositoryId) && positive(rule.workflowId) &&
         typeof rule.workflowBlobSha === 'string' && /^[a-f0-9]{40}$/.test(rule.workflowBlobSha) &&
@@ -56,9 +60,9 @@ export function verifyPreflight(rule, sourceSha, { blob, runs }, now = Date.now(
 // checks the actual target, both at planning and when validating the signed plan.
 export function deploymentRule(raw, application, environment) {
   const rule = preflightRule(raw, application.repository);
-  if (!rule?.environment) return rule;
+  if (!rule?.environment && !rule?.environments) return rule;
   requireSba(validEnvironment(environment));
-  if (rule.environment === environment) return rule;
+  if (rule.environment === environment || rule.environments?.includes(environment)) return rule;
   requirePlan(!application.manifest.pipeline, 'preflight-required');
   return null;
 }

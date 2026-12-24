@@ -263,3 +263,7 @@ passed check 解释成无写入。平台的上下文是执行证据，不代替�
 平台普通服务删除不是 manifest 中的第七个 destroy 动作；不要自行发明接口。删除流程核对平台持有的资源身份并由用户明确确认。R2 删除、邮件引用检查、catch-all 先解绑及普通 delete-unknown 的只读核对收尾支持与限制见 [部署声明](deployment.md)；核对仅在原清单全部不存在后释放原 claim，不赋予重新删除权限。本地测试通过不代表控制面已发布或真实实例已清理。
 
 事实来源：[contract.mjs](https://github.com/aiaimimi0920/SpringBok/blob/main/src/sba/contract.mjs)、[preview.mjs](https://github.com/aiaimimi0920/SpringBok/blob/main/src/sba/preview.mjs)、[repair.mjs](https://github.com/aiaimimi0920/SpringBok/blob/main/src/sba/repair.mjs)。
+
+### EasyProxy 的终态确认
+
+仅对已部署且配置了独立私有绑定的实例适用。`recover` 仅确认原更新已提交的终态，不从中间写步骤重放。原运行必须结束，业务锁空闲，原任务的部署证明、审计清理、发布清单与 ETag、Worker 和批准资源一致；资源版本按整套提交证明与各资源身份计算。确认权只能条件创建一次，应用还要核实部署签名、不可变对象和 MiSub 实况。缺失证明、未知写、过期预检、并发变化或未关闭的确认权都不能视为成功；禁止人工跳过检查或清除业务锁。

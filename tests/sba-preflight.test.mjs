@@ -50,3 +50,14 @@ test('only a fresh exact dispatch is evidence; never expose provider text',()=>{
   for(const runs of [null,{workflow_runs:[],total_count:0},{workflow_runs:[run,run],total_count:2}])
     assert.throws(()=>verifyPreflight(rule,sourceSha,{blob:rule.workflowBlobSha,runs},now),/preflight-required/);
 });
+test('selected environments are exact, bounded, and cannot mix with a singleton',()=>{
+  const raw=(environments,extra={},mode='selected')=>JSON.stringify({mode,repositories:[{...rule,environments,...extra}]});
+  const app={repository:rule.repository,manifest:{pipeline:{}}};
+  const valid=raw(['pilot','prod']);
+  for(const env of ['pilot','prod']) assert.equal(deploymentRule(valid,app,env).repositoryId,2);
+  assert.throws(()=>deploymentRule(valid,app,'prod-next'),/preflight-required/);
+  for(const value of [[],null,'pilot',['pilot','pilot'],['*'],['prod','A'],Array.from({length:33},(_,i)=>'x'+i)])
+    assert.throws(()=>deploymentRule(raw(value),app,'pilot'),/policy-invalid/);
+  for(const policy of [raw(['prod'],{environment:'prod'}),raw(['prod'],{},'required')])
+    assert.throws(()=>deploymentRule(policy,app,'prod'),/policy-invalid/);
+});

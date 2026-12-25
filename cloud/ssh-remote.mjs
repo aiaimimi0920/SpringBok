@@ -18,6 +18,22 @@ async function check() {
 check().catch(() => process.exit(1));
 `;
 
+// Check the configured origin and actual management readiness using only container-local HTTP.
+export const publicOriginProbe = String.raw`
+const expected = require('node:fs').readFileSync(0,'utf8');
+async function check() {
+  if (process.env.GATEWAY_PUBLIC_BASE_URL !== expected || !process.env.GATEWAY_MANAGEMENT_TOKEN) throw new Error();
+  const response = await fetch('http://127.0.0.1:4200/v1/internal/gateway/readiness', {
+    redirect:'error', signal:AbortSignal.timeout(5000), headers:{authorization:'Bearer '+process.env.GATEWAY_MANAGEMENT_TOKEN}
+  });
+  if (!response.ok) throw new Error();
+  const {readiness} = await response.json();
+  if (readiness?.ok !== true || readiness?.checks?.publicBaseUrl !== true) throw new Error();
+  process.stdout.write('verified');
+}
+check().catch(() => process.exit(1));
+`;
+
 // Fixed, read-only snapshot of the managed Gateway object volume. No paths or
 // credential contents are returned. Reject unexpected aliases and symlinks.
 export const storageProbe = String.raw`
@@ -268,12 +284,19 @@ def change_env(task, values):
     os.replace(manifest, root/'checks')
     match()
 
-def storage_snapshot(cid, mode):
+def gateway_data_volume(cid):
     data = json.loads(docker('inspect','--type','container',cid))[0]
     mounts = [m for m in data['Mounts'] if m['Destination'] == '/data']
     need(len(mounts) == 1 and mounts[0]['Type'] == 'volume' and
         mounts[0]['Name'] == project+'_gateway_data' and mounts[0]['RW'])
     need(not any(m['Destination'].startswith('/data/') for m in data['Mounts']))
+    return mounts[0]['Name']
+
+def check_public_origin(cid, origin):
+    need(docker('exec','-i',cid,'node','-e',${JSON.stringify(publicOriginProbe)},payload=origin,timeout=15) == 'verified')
+
+def storage_snapshot(cid, mode):
+    gateway_data_volume(cid)
     value = json.loads(docker('exec','-i',cid,'node','-e',${JSON.stringify(storageProbe)},payload=mode,timeout=30))
     need(set(value) == {'count','digest'} and isinstance(value['count'],int) and
         re.fullmatch('[a-f0-9]{64}',value['digest']))
@@ -294,7 +317,11 @@ def run():
     api = action in ('verify-api','rotate-api')
     rotate = action == 'rotate-api'
     storage = action == 'persist-objects'
-    if api or storage:
+    public_origin = action == 'set-public-base-url'
+    if public_origin:
+        origin = plan['publicBaseUrl']
+        need(len(origin) <= 261 and re.fullmatch(r'https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', origin))
+    if api or storage or public_origin:
         need(profile['id'] == 'gateway-standalone' and app == 'gateway' and plan['previous'] == plan['image'])
     else:
         need(action in ('install','update','rollback','restart','verify'))
@@ -320,6 +347,10 @@ def run():
                 need(proof['envHash'] == file_hash(root/'.env'))
                 need(proof['objectSnapshot'] == storage_snapshot(proof['ids'][app], 'after'))
                 check_api(proof['ids'][app], api_config()[0])
+            if public_origin:
+                need(proof['envHash'] == file_hash(root/'.env') and proof['dataVolume'] == gateway_data_volume(proof['ids'][app]))
+                check_api(proof['ids'][app], api_config()[0])
+                check_public_origin(proof['ids'][app], origin)
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
@@ -349,6 +380,19 @@ def run():
             match()
             need(inventory() == old and api_config()[1] == values)
             need(storage_snapshot(old[app], 'before') == before)
+    if public_origin:
+        need(request.get('credentials') is None)
+        current, values = api_config()
+        need(not any(k in values for k in ('AI_GATEWAY_PUBLIC_BASE_URL','PUBLIC_BASE_URL')))
+        need(values.get('GATEWAY_PUBLIC_BASE_URL') != origin)
+        image_id = docker('image','inspect','--format','{{.Id}}',images[app])
+        need(image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
+        volume = gateway_data_volume(old[app])
+        if mode == 'apply':
+            check_api(old[app],current)
+            match()
+            need(inventory() == old and api_config()[1] == values)
+            need(gateway_data_volume(old[app]) == volume)
     if mode == 'inspect':
         return {'status':'ready'}
     need(mode == 'apply')
@@ -394,9 +438,11 @@ def run():
         write(override, json.dumps({'services':services}))
         if action == 'restart':
             compose('restart', '--no-deps', app)
-        elif rotate or storage:
+        elif rotate or storage or public_origin:
             if rotate:
                 values['GATEWAY_API_KEY'] = replacement
+            elif public_origin:
+                values['GATEWAY_PUBLIC_BASE_URL'] = origin
             else:
                 values.update(AI_GATEWAY_OBJECT_STORAGE_DRIVER='local', AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR='/data/objects')
             change_env(task, values)
@@ -432,6 +478,15 @@ def run():
         proof['envHash'] = file_hash(root/'.env')
         proof['objectSnapshot'] = before
         result['storageReady'] = True
+    if public_origin:
+        need(ids[app] != old[app] and gateway_data_volume(ids[app]) == volume)
+        check_api(ids[app],current)
+        check_public_origin(ids[app],origin)
+        match()
+        need(inventory() == ids and api_config()[1] == values)
+        proof['envHash'] = file_hash(root/'.env')
+        proof['dataVolume'] = volume
+        result['publicBaseUrlReady'] = True
     write(receipt, json.dumps(proof))
     return result
 

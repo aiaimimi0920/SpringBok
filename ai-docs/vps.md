@@ -43,6 +43,8 @@
 ### Gateway 对象存储持久化
 
 Gateway 新安装固定使用本地对象存储 `/data/objects`（位于独立具名数据卷）。
+已部署的 Gateway 可在“管理实例 → 配置公网基础地址”（`set-public-base-url`）输入实际公网 HTTPS 源地址（例如 `https://gateway.example.com`，不得带路径、端口、查询或凭据）；该地址作为已确认计划的一部分，只写入 `GATEWAY_PUBLIC_BASE_URL`，仅重建 Gateway，保留既有镜像、签名秘密、数据卷、PostgreSQL/Redis 和 Nginx。以容器内部管理 readiness 的公网地址及整体就绪检查和既有 API 鉴权成功作为验收。
+
 旧受管 Gateway 可在“管理实例 → 持久化对象存储”（`persist-objects`）显式修复，
 只允许原实例、原镜像，不接受用户提供的环境变量、路径、秘密或额外命令。
 先停止该实例的业务流量和自动后台写入，并确保旧容器默认目录没有未迁出的对象；

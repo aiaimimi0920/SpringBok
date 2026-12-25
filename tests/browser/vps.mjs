@@ -98,6 +98,12 @@ try {
   assert.equal(await ssh.locator('input[type=password]').count(),0);
   await press('确认 SSH 部署'); await ssh.getByText(/持久化对象存储 · (已排队|持久化验证通过)/).waitFor();
   await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/持久化对象存储 · 持久化验证通过/).waitFor();
+  await press('管理实例'); await ssh.getByLabel('VPS 操作').selectOption('set-public-base-url');
+  await ssh.getByLabel('公网 HTTPS 基础地址').fill('https://gateway.example.org'); await press('预览 SSH 部署');
+  await ssh.getByText(/公网基础地址：https:\/\/gateway.example.org/).waitFor();
+  assert.equal(await ssh.locator('input[type=password]').count(),0);
+  await press('确认 SSH 部署'); await ssh.getByText(/配置公网基础地址 · (已排队|公网地址就绪验证通过)/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/配置公网基础地址 · 公网地址就绪验证通过/).waitFor();
   const github = releaseFixture(b.state);
   await press('管理实例'); await ssh.getByLabel('VPS 操作').selectOption('update');
   await press('检查版本'); await ssh.getByText('当前 V1.2.0 · 近期最高稳定版 V1.10.0').waitFor();
@@ -110,12 +116,12 @@ try {
   github.commit = 'b'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText(`Gateway V1.10.0 · ${github.commit}`).waitFor();
   const pinned = 'sha256:'+'5'.repeat(64);
   assert.ok((await ssh.innerText()).includes(pinned));
-  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,4);
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,5);
   await press('确认 SSH 部署'); await ssh.getByText(/更新镜像 · (已排队|容器健康)/).waitFor();
   await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(`V1.10.0 · ${pinned}`).waitFor();
   await manage('rollback'); await ssh.getByText(/镜像回滚不恢复数据/).waitFor();
   assert.ok((await ssh.innerText()).includes(digests[0])); await press('取消预览');
-  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,5);
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,6);
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

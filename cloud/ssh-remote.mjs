@@ -18,6 +18,56 @@ async function check() {
 check().catch(() => process.exit(1));
 `;
 
+// Fixed, read-only snapshot of the managed Gateway object volume. No paths or
+// credential contents are returned. Reject unexpected aliases and symlinks.
+export const storageProbe = String.raw`
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const mode = fs.readFileSync(0,'utf8');
+if (!['before','after'].includes(mode)) throw new Error();
+const driver = process.env.AI_GATEWAY_OBJECT_STORAGE_DRIVER;
+const root = process.env.AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR;
+if (process.env.OBJECT_STORAGE_DRIVER || process.env.OBJECT_STORAGE_LOCAL_DIR ||
+    process.env.CREDENTIAL_OBJECT_STORAGE_LOCAL_DIR) throw new Error();
+const configured = driver === 'local' && root === '/data/objects';
+if (mode === 'after' ? !configured : !(configured || (!driver && !root))) throw new Error();
+let count = 0, bytes = 0, directories = 0;
+const hash = crypto.createHash('sha256');
+function walk(base, rel = '', old = false) {
+  const full = path.join(base, rel);
+  let stat;
+  try { stat = fs.lstatSync(full); } catch (e) { if (e.code === 'ENOENT' && !rel) return; throw e; }
+  if (stat.isSymbolicLink()) throw new Error();
+  if (stat.isDirectory()) {
+    if (++directories > 4096 || rel.split(path.sep).length > 32) throw new Error();
+    for (const name of fs.readdirSync(full).sort()) walk(base, path.join(rel,name),old);
+  } else {
+    if (old || !stat.isFile() || ++count > 4096 || (bytes += stat.size) > 64*1024*1024) throw new Error();
+    const fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const actual = fs.fstatSync(fd);
+      if (!actual.isFile() || actual.dev !== stat.dev || actual.ino !== stat.ino || actual.size !== stat.size) throw new Error();
+      hash.update(JSON.stringify([rel,stat.size]));
+      const chunk = Buffer.alloc(Math.min(65536, stat.size + 1));
+      let left = stat.size;
+      while (left) {
+        const n = fs.readSync(fd,chunk,0,Math.min(chunk.length,left),null);
+        if (!n) throw new Error();
+        hash.update(chunk.subarray(0,n)); left -= n;
+      }
+      if (fs.readSync(fd,chunk,0,1,null) || fs.fstatSync(fd).mtimeMs !== actual.mtimeMs) throw new Error();
+    } finally { fs.closeSync(fd); }
+  }
+}
+if (!configured) {
+  // Do not discard any objects still in the old container filesystem.
+  if (process.cwd() !== '/app') throw new Error();
+  walk('/app/.runtime/ai-gateway-objects','',true);
+}
+if (!fs.lstatSync('/data').isDirectory()) throw new Error();
+walk('/data/objects');
+process.stdout.write(JSON.stringify({ count, digest:hash.digest('hex') }));
+`;
+
 // Single fixed program. SSH invokes the login shell, so no plan or secret goes in the command.
 // JSON on stdin is data only. Docker runs with an argv array and a fixed local socket.
 export const remoteProgram = String.raw`
@@ -166,6 +216,7 @@ def setup():
         values = dict(GATEWAY_BIND_HOST='127.0.0.1', GATEWAY_PORT=plan['port'],
             GATEWAY_CONSOLE_REMOTE_ACCESS='false', GATEWAY_MANAGEMENT_TOKEN=request['credentials']['management'],
             GATEWAY_API_KEY=request['credentials']['apiKey'], GATEWAY_API_KEY_SECRET=secrets.token_hex(32),
+            AI_GATEWAY_OBJECT_STORAGE_DRIVER='local', AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR='/data/objects',
             GATEWAY_POSTGRES_PASSWORD=password, GATEWAY_DATABASE_URL='postgres://gateway:'+password+'@postgres:5432/gateway')
         (root/'postgres/initdb').mkdir(parents=True)
         (root/'postgres/initdb').chmod(0o755)
@@ -206,8 +257,7 @@ def api_config():
     need(values['GATEWAY_CONSOLE_REMOTE_ACCESS'] == 'false' and values['GATEWAY_BIND_HOST'] == '127.0.0.1')
     return current, values
 
-def change_key(task, values, replacement):
-    values['GATEWAY_API_KEY'] = replacement
+def change_env(task, values):
     staged, manifest = root/(task+'.env'), root/(task+'.checks')
     write(staged, ''.join(k+'='+v+'\n' for k,v in values.items()))
     checks = read(root/'checks')
@@ -217,6 +267,17 @@ def change_key(task, values, replacement):
     os.replace(staged, root/'.env')
     os.replace(manifest, root/'checks')
     match()
+
+def storage_snapshot(cid, mode):
+    data = json.loads(docker('inspect','--type','container',cid))[0]
+    mounts = [m for m in data['Mounts'] if m['Destination'] == '/data']
+    need(len(mounts) == 1 and mounts[0]['Type'] == 'volume' and
+        mounts[0]['Name'] == project+'_gateway_data' and mounts[0]['RW'])
+    need(not any(m['Destination'].startswith('/data/') for m in data['Mounts']))
+    value = json.loads(docker('exec','-i',cid,'node','-e',${JSON.stringify(storageProbe)},payload=mode,timeout=30))
+    need(set(value) == {'count','digest'} and isinstance(value['count'],int) and
+        re.fullmatch('[a-f0-9]{64}',value['digest']))
+    return value
 
 def run():
     global project, root, instance, plan, profile, label, images, identity, app, override, started
@@ -232,7 +293,8 @@ def run():
     app = profile['service']
     api = action in ('verify-api','rotate-api')
     rotate = action == 'rotate-api'
-    if api:
+    storage = action == 'persist-objects'
+    if api or storage:
         need(profile['id'] == 'gateway-standalone' and app == 'gateway' and plan['previous'] == plan['image'])
     else:
         need(action in ('install','update','rollback','restart','verify'))
@@ -254,6 +316,10 @@ def run():
             if api:
                 need(proof['envHash'] == file_hash(root/'.env'))
                 check_api(proof['ids'][app], api_config()[0])
+            if storage:
+                need(proof['envHash'] == file_hash(root/'.env'))
+                need(proof['objectSnapshot'] == storage_snapshot(proof['ids'][app], 'after'))
+                check_api(proof['ids'][app], api_config()[0])
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
@@ -268,6 +334,21 @@ def run():
     if mode == 'resolve':
         need(profile['id'] == 'gateway-standalone' and action in ('install','update') and plan['image'] is None)
         return dict(status='ready',image=resolve_release(profile['repository'],plan['release']))
+    if storage:
+        need(request.get('credentials') is None)
+        current, values = api_config()
+        need(all(values.get(k) in (None, v) for k,v in {
+            'AI_GATEWAY_OBJECT_STORAGE_DRIVER':'local',
+            'AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR':'/data/objects'}.items()))
+        need(not any(k in values for k in ('OBJECT_STORAGE_DRIVER','OBJECT_STORAGE_LOCAL_DIR','CREDENTIAL_OBJECT_STORAGE_LOCAL_DIR')))
+        image_id = docker('image','inspect','--format','{{.Id}}',images[app])
+        need(image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
+        before = storage_snapshot(old[app], 'before')
+        if mode == 'apply':
+            check_api(old[app],current)
+            match()
+            need(inventory() == old and api_config()[1] == values)
+            need(storage_snapshot(old[app], 'before') == before)
     if mode == 'inspect':
         return {'status':'ready'}
     need(mode == 'apply')
@@ -313,8 +394,12 @@ def run():
         write(override, json.dumps({'services':services}))
         if action == 'restart':
             compose('restart', '--no-deps', app)
-        elif rotate:
-            change_key(task, values, replacement)
+        elif rotate or storage:
+            if rotate:
+                values['GATEWAY_API_KEY'] = replacement
+            else:
+                values.update(AI_GATEWAY_OBJECT_STORAGE_DRIVER='local', AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR='/data/objects')
+            change_env(task, values)
             compose('up', '-d', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '150',
                 '--force-recreate', '--no-deps', app)
         else:
@@ -339,6 +424,14 @@ def run():
         need(inventory() == ids and api_config()[1] == values)
         proof['envHash'] = file_hash(root/'.env')
         result['apiAuth'] = 'rotated' if rotate else 'verified'
+    if storage:
+        need(ids[app] != old[app] and storage_snapshot(ids[app], 'after') == before)
+        check_api(ids[app],current)
+        match()
+        need(inventory() == ids and api_config()[1] == values)
+        proof['envHash'] = file_hash(root/'.env')
+        proof['objectSnapshot'] = before
+        result['storageReady'] = True
     write(receipt, json.dumps(proof))
     return result
 

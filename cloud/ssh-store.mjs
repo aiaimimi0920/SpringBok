@@ -36,7 +36,7 @@ function select(sql, env, draft, preview = false) {
     if (action === 'rollback') need(image !== prior.image && sql.exec(
       "SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.image')=? LIMIT 1", key, image).toArray().length);
     else if (action === 'update') need(image !== prior.image);
-    else if (apiAction(action)) need(profile.id === 'gateway-standalone' && image === prior.image);
+    else if (apiAction(action) || action === 'persist-objects') need(profile.id === 'gateway-standalone' && image === prior.image);
     else need(['verify','restart'].includes(action) && image === prior.image);
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
@@ -56,7 +56,9 @@ function transition(sql, id, from, to) {
 }
 function receipt(plan, value) {
   const api = apiAction(plan.action);
-  exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : [])]);
+  const storage = plan.action === 'persist-objects';
+  exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : []), ...(storage ? ['storageReady'] : [])]);
+  if (storage) need(value.storageReady === true);
   if (api) need(value.apiAuth === (plan.action === 'rotate-api' ? 'rotated' : 'verified'));
   need(value.taskId === plan.taskId && value.instance === plan.instance && value.image === plan.image && value.status === 'healthy');
 }

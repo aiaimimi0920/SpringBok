@@ -146,6 +146,33 @@ test('Gateway public origin is explicit HTTPS only, pinned to current managed im
   await call('/reconcile',{taskId:change.plan.taskId}); assert.equal((await call()).tasks[0].status,'healthy');
 });
 
+test('Gateway body limit ties a closed profile to the original image, confirmation and receipt', async t => {
+  const {call,stub,draft,preview} = await setup(t);
+  const run = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  const project='sb-limits-unknown', change={project,action:'set-request-body-limits',responsesMiB:128};
+  await call('/preview',draft(change),409);
+  await run(await preview({app:'demo-http',project:'sb-web'}));
+  await call('/preview',draft({...change,app:'demo-http',project:'sb-web'}),409);
+  await run(await preview({project}));
+  for (const responsesMiB of [undefined,null,true,'128',0,49,51,128.5,129]) {
+    await call('/preview',draft({...change,responsesMiB}),409);
+  }
+  for (const patch of [{image:image2},{action:'verify'},{env:{}},{port:4201}]) {
+    await call('/preview',draft({...change,...patch}),409);
+  }
+  const apply=await preview(change);
+  assert.equal(apply.plan.responsesMiB,128);
+  await call('/submit',{...apply,plan:{...apply.plan,responsesMiB:50}},409);
+  await call('/submit',{...apply,credentials},409);
+  await run(apply);
+  assert.equal((await call()).tasks[0].status,'unknown');
+  await call('/preview',draft(change),409);
+  await call('/reconcile',{taskId:apply.plan.taskId});
+  assert.equal((await call()).tasks[0].status,'healthy');
+  await run(await preview({...change,responsesMiB:50}));
+  assert.equal((await call()).tasks[0].status,'healthy');
+});
+
 test('IAP target isolation, encrypted identity, rotation CAS and deployment after restart', async t => {
   const { f,call,stub,preview } = await setup(t);
   const { account } = await accountFixture();

@@ -1,5 +1,6 @@
 const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像',
-  'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥', 'persist-objects':'持久化对象存储', 'set-public-base-url':'配置公网基础地址' };
+  'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥', 'persist-objects':'持久化对象存储',
+  'set-public-base-url':'配置公网基础地址', 'set-request-body-limits':'配置请求体上限' };
 const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
   executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', unknown:'结果未知，后续写入已阻止' };
 function el(tag, text = '', css = '') {
@@ -87,8 +88,9 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
   for (const input of [connection, app, project, port]) input.disabled = !!instance;
   const rollback = instance?.images.filter(d => d !== instance.image) ?? [];
   const choices = instance ? ['verify','update','restart', ...(rollback.length ? ['rollback'] : [])] : ['install'];
-  if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api','persist-objects','set-public-base-url');
+  if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api','persist-objects','set-public-base-url','set-request-body-limits');
   const action = field(grid, 'VPS 操作', choices.map(a => [a,actions[a]]));
+  const bodyLimit = field(grid, 'Responses 与 Compact 上限', [['50','50 MiB'],['128','128 MiB']]);
   const publicBaseUrl = field(grid, '公网 HTTPS 基础地址', 'url', instance?.publicBaseUrl ?? '');
   publicBaseUrl.placeholder = 'https://gateway.example.com';
   const version = field(grid, 'Gateway 稳定版', []), status = el('p');
@@ -123,6 +125,7 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
     history.closest('.field').hidden = action.value !== 'rollback';
     image.closest('.field').hidden = !['install','update'].includes(action.value) || !!selected();
     publicBaseUrl.closest('.field').hidden = action.value !== 'set-public-base-url';
+    bodyLimit.closest('.field').hidden = action.value !== 'set-request-body-limits';
   }
   action.onchange = app.onchange = version.onchange = sync;
   sync();
@@ -130,6 +133,7 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
     const release = selected();
     review({
       taskId: crypto.randomUUID(), connection: connection.value, project: project.value.trim(), port: Number(port.value),
+      ...(action.value === 'set-request-body-limits' ? { responsesMiB:Number(bodyLimit.value) } : {}),
       app: app.value, action: action.value, ...(action.value === 'set-public-base-url' ? { publicBaseUrl:publicBaseUrl.value.trim() } : {}), ...(release ? { release, image:null } : {
         image: action.value === 'rollback' ? history.value : ['install','update'].includes(action.value) ? image.value.trim() : instance.image,
       }),
@@ -182,7 +186,8 @@ export function sshPanel(session, page) {
         /^sha256:[a-f0-9]{64}$/.test(plan.image) : !plan.release && plan.image === draft.image;
       if (!host || plan.taskId !== draft.taskId || !matches || plan.action !== draft.action ||
           plan.connection !== draft.connection || plan.project !== draft.project || plan.port !== draft.port ||
-          plan.profile.id !== draft.app || plan.publicBaseUrl !== draft.publicBaseUrl) throw new Error('stale');
+          plan.profile.id !== draft.app || plan.publicBaseUrl !== draft.publicBaseUrl ||
+          plan.responsesMiB !== draft.responsesMiB) throw new Error('stale');
       const rotate = plan.action === 'rotate-api', verifyApi = plan.action === 'verify-api';
       const cancel = button('取消预览', () => { notice.textContent = ''; render(); }), controls = el('div','','actions');
       content.replaceChildren(el('h3',`${actions[plan.action]} · ${target(host)}`), el('p',host.fingerprint),
@@ -198,6 +203,7 @@ export function sshPanel(session, page) {
           [field(grid,'管理令牌（32–128 位）','password'), field(grid,'API 密钥（32–128 位）','password')];
       } else if (plan.action === 'persist-objects') content.append(el('p','将对象存储固定到 /data/objects，仅重建 Gateway，服务可能短暂中断。'));
       else if (plan.action === 'set-public-base-url') content.append(el('p',`公网基础地址：${plan.publicBaseUrl}。仅重建 Gateway，保留数据、凭据与反向代理配置，服务可能短暂中断。`));
+      else if (plan.action === 'set-request-body-limits') content.append(el('p',`全局与 Responses 上限 ${plan.responsesMiB} MiB，聊天默认 50 MiB。仅重建 Gateway，服务可能短暂中断。`));
       else if (plan.action !== 'verify' && !verifyApi) content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
       const confirm = button(rotate ? '确认轮换 API 密钥' : verifyApi ? '确认核验 API 鉴权' : '确认 SSH 部署', () => {
         if (Date.now() >= expiresAt) { render(); notice.textContent = '预览已过期'; return; }
@@ -244,7 +250,8 @@ export function sshPanel(session, page) {
     for (const { plan, status, created } of snapshot.tasks) {
       const api = ['rotate-api','verify-api'].includes(plan.action);
       const label = plan.action === 'set-public-base-url' && status === 'healthy' ? '公网地址就绪验证通过' : plan.action === 'persist-objects' && status === 'healthy' ? '持久化验证通过' : api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
-      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]} · ${label} · ${plan.taskId}`));
+      const detail = plan.action === 'set-request-body-limits' ? ` · ${plan.responsesMiB} MiB` : '';
+      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]}${detail} · ${label} · ${plan.taskId}`));
       if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
       if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {
         content.append(button('核对原任务', () => save('reconcile',{taskId:plan.taskId})));

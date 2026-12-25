@@ -1,3 +1,5 @@
+import { bodyLimitProgram } from './ssh-body-limits.mjs';
+
 // Run inside the verified container, never against a host port that could be rebound.
 // The expected key and optional retired key arrive via stdin, not exec arguments.
 export const gatewayProbe = String.raw`
@@ -302,6 +304,7 @@ def storage_snapshot(cid, mode):
         re.fullmatch('[a-f0-9]{64}',value['digest']))
     return value
 
+${bodyLimitProgram}
 def run():
     global project, root, instance, plan, profile, label, images, identity, app, override, started
     ready()
@@ -318,10 +321,14 @@ def run():
     rotate = action == 'rotate-api'
     storage = action == 'persist-objects'
     public_origin = action == 'set-public-base-url'
+    limits = action == 'set-request-body-limits'
+    if limits:
+        requested = body_profile(plan['responsesMiB'])
+        need(request.get('credentials') is None)
     if public_origin:
         origin = plan['publicBaseUrl']
         need(len(origin) <= 261 and re.fullmatch(r'https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', origin))
-    if api or storage or public_origin:
+    if api or storage or public_origin or limits:
         need(profile['id'] == 'gateway-standalone' and app == 'gateway' and plan['previous'] == plan['image'])
     else:
         need(action in ('install','update','rollback','restart','verify'))
@@ -347,10 +354,13 @@ def run():
                 need(proof['envHash'] == file_hash(root/'.env'))
                 need(proof['objectSnapshot'] == storage_snapshot(proof['ids'][app], 'after'))
                 check_api(proof['ids'][app], api_config()[0])
-            if public_origin:
+            if public_origin or limits:
                 need(proof['envHash'] == file_hash(root/'.env') and proof['dataVolume'] == gateway_data_volume(proof['ids'][app]))
                 check_api(proof['ids'][app], api_config()[0])
-                check_public_origin(proof['ids'][app], origin)
+                if limits:
+                    need(read_limits(proof['ids'][app]) == requested)
+                else:
+                    check_public_origin(proof['ids'][app], origin)
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
@@ -380,11 +390,15 @@ def run():
             match()
             need(inventory() == old and api_config()[1] == values)
             need(storage_snapshot(old[app], 'before') == before)
-    if public_origin:
+    if public_origin or limits:
         need(request.get('credentials') is None)
         current, values = api_config()
-        need(not any(k in values for k in ('AI_GATEWAY_PUBLIC_BASE_URL','PUBLIC_BASE_URL')))
-        need(values.get('GATEWAY_PUBLIC_BASE_URL') != origin)
+        if limits:
+            previous_limits = read_limits(old[app])
+            need((previous_limits or body_profile(50)) != requested)
+        else:
+            need(not any(k in values for k in ('AI_GATEWAY_PUBLIC_BASE_URL','PUBLIC_BASE_URL')))
+            need(values.get('GATEWAY_PUBLIC_BASE_URL') != origin)
         image_id = docker('image','inspect','--format','{{.Id}}',images[app])
         need(image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
         volume = gateway_data_volume(old[app])
@@ -393,6 +407,8 @@ def run():
             match()
             need(inventory() == old and api_config()[1] == values)
             need(gateway_data_volume(old[app]) == volume)
+            if limits:
+                need(read_limits(old[app]) == previous_limits)
     if mode == 'inspect':
         return {'status':'ready'}
     need(mode == 'apply')
@@ -438,9 +454,11 @@ def run():
         write(override, json.dumps({'services':services}))
         if action == 'restart':
             compose('restart', '--no-deps', app)
-        elif rotate or storage or public_origin:
+        elif rotate or storage or public_origin or limits:
             if rotate:
                 values['GATEWAY_API_KEY'] = replacement
+            elif limits:
+                values.update(requested)
             elif public_origin:
                 values['GATEWAY_PUBLIC_BASE_URL'] = origin
             else:
@@ -478,15 +496,20 @@ def run():
         proof['envHash'] = file_hash(root/'.env')
         proof['objectSnapshot'] = before
         result['storageReady'] = True
-    if public_origin:
+    if public_origin or limits:
         need(ids[app] != old[app] and gateway_data_volume(ids[app]) == volume)
         check_api(ids[app],current)
-        check_public_origin(ids[app],origin)
+        if limits:
+            need(read_limits(ids[app]) == requested)
+            need(docker('inspect','--type','container','--format','{{.Image}}',ids[app]) == image_id)
+            result['responsesMiB'] = plan['responsesMiB']
+        else:
+            check_public_origin(ids[app],origin)
+            result['publicBaseUrlReady'] = True
         match()
         need(inventory() == ids and api_config()[1] == values)
         proof['envHash'] = file_hash(root/'.env')
         proof['dataVolume'] = volume
-        result['publicBaseUrlReady'] = True
     write(receipt, json.dumps(proof))
     return result
 

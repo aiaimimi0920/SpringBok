@@ -204,7 +204,8 @@ def fake(argv, **opts):
                 containers.pop(next(k for k in containers if k.startswith('gateway')))
                 cid = 'gateway-'+str(len(changes))
             labels = {'com.docker.compose.service':name,'com.docker.compose.project':plan['project'],**svc['labels']}
-            containers[cid] = dict(Config=dict(Image=svc['image'],Labels=labels),State=dict(Running=True,Health=dict(Status='healthy')),
+            env_lines = (base/'.env').read_text().splitlines() if name=='gateway' else []
+            containers[cid] = dict(Config=dict(Image=svc['image'],Labels=labels,Env=env_lines),State=dict(Running=True,Health=dict(Status='healthy')),
                 NetworkSettings=dict(Ports={'4200/tcp':[dict(HostIp='127.0.0.1',HostPort='4200')]}),
                 Mounts=[dict(Destination='/data',Type='volume',Name=plan['project']+'_gateway_data',RW=True)])
     else: raise AssertionError('unexpected argv')
@@ -223,6 +224,7 @@ def run(mode,expected,credentials=None):
         assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
     if expected == 'healthy' and plan['action'] == 'persist-objects': assert result['storageReady'] is True
     if expected == 'healthy' and plan['action'] == 'set-public-base-url': assert result['publicBaseUrlReady'] is True
+    if expected == 'healthy' and plan['action'] == 'set-request-body-limits': assert result['responsesMiB'] == plan['responsesMiB']
     assert all(c*32 not in output.getvalue() for c in 'xyz')
 with tempfile.TemporaryDirectory() as directory:
     os.environ['HOME'] = directory
@@ -320,9 +322,24 @@ with tempfile.TemporaryDirectory() as directory:
     run('apply','healthy'); run('reconcile','healthy')
     assert len(changes)==5 and (root/'.env').read_text()==saved+'GATEWAY_PUBLIC_BASE_URL=https://gateway.example.org\n'
     failure='public-after'; run('reconcile','unstarted'); failure=None
-    del plan['publicBaseUrl']; advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
+    del plan['publicBaseUrl']; advance('set-request-body-limits')
+    saved=(root/'.env').read_text()
+    for value in (0,50,129,True,'128',None):
+        plan['responsesMiB']=value; run('inspect','unstarted')
+    plan['responsesMiB']=128
+    run('inspect','ready'); run('apply','unstarted',{'apiKey':'w'*32})
+    failure='before'; run('apply','unstarted'); failure=None
+    assert (root/'.env').read_text()==saved and len(changes)==5
+    run('apply','healthy'); run('reconcile','healthy')
+    assert (root/'.env').read_text()==saved+'GATEWAY_MAX_REQUEST_BODY_BYTES=134217728\nGATEWAY_MAX_BODY_RESPONSES=134217728\nGATEWAY_MAX_BODY_CHAT_COMPLETIONS=52428800\n'
+    runtime=next(v['Config']['Env'] for k,v in containers.items() if k.startswith('gateway'))
+    last=runtime.pop(); run('reconcile','unstarted'); runtime.append(last)
+    advance('set-request-body-limits'); run('inspect','unstarted')
+    plan['responsesMiB']=50; run('apply','healthy'); run('reconcile','healthy')
+    assert (root/'.env').read_text().startswith(saved) and (root/'.env').read_text().count('=52428800\n')==3
+    del plan['responsesMiB']; advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
     assert not (root/(plan['taskId']+'.done')).exists()
-    run('reconcile','unstarted'); assert len(changes)==6
+    run('reconcile','unstarted'); assert len(changes)==8
     print((root/(first+'.json')).read_text())
 `;
 

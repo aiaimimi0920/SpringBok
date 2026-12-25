@@ -59,6 +59,8 @@ export class ConnectionVault extends Vault {
     }
     const result = { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
     if (plan.action === 'verify-api') result.apiAuth = 'verified';
+    if (plan.action === 'set-request-body-limits') result.responsesMiB =
+      plan.project === 'sb-limits-unknown' && mode === 'apply' ? 50 : plan.responsesMiB;
     if (plan.action === 'set-public-base-url' && !(plan.project === 'sb-origin-unknown' && mode === 'apply')) result.publicBaseUrlReady = true;
     if (plan.action === 'persist-objects' && !(plan.project === 'sb-storage-unknown' && mode === 'apply')) result.storageReady = true;
     if (plan.action === 'rotate-api' && !(plan.project === 'sb-incomplete' && mode === 'apply')) result.apiAuth = 'rotated';

@@ -122,6 +122,16 @@ try {
   await manage('rollback'); await ssh.getByText(/镜像回滚不恢复数据/).waitFor();
   assert.ok((await ssh.innerText()).includes(digests[0])); await press('取消预览');
   assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,6);
+  await press('管理实例'); await ssh.getByLabel('VPS 操作').selectOption('set-request-body-limits');
+  const limits=ssh.getByLabel('Responses 与 Compact 上限');
+  assert.deepEqual(await limits.locator('option').allTextContents(),['50 MiB','128 MiB']);
+  await limits.selectOption('128'); await press('预览 SSH 部署');
+  await ssh.getByText(/全局与 Responses 上限 128 MiB/).waitFor();
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await press('确认 SSH 部署'); await ssh.getByText(/配置请求体上限 · 128 MiB · (已排队|容器健康)/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/配置请求体上限 · 128 MiB · 容器健康/).waitFor();
+  const submitted=b.requests.filter(r => r.path.endsWith('/ssh/submit')).at(-1).body;
+  assert.equal(submitted.plan.responsesMiB,128); assert.equal(submitted.credentials,null);
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

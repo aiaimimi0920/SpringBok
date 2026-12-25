@@ -54,6 +54,14 @@ Gateway 新安装固定使用本地对象存储 `/data/objects`（位于独立�
 依赖容器和健康回执；不会更换密钥、数据库或 Nginx。失败或回执未知不得自动重放。
 随后常规更新、重启和镜像回滚使用同一受管环境。真实模型调用与外部流量切换单独验收。
 
+### Gateway 请求体上限
+
+在“管理实例 → 配置请求体上限”选择 128 MiB，恢复默认时选择 50 MiB。操作 `set-request-body-limits` 只接受整数 `responsesMiB` 为 `50` 或 `128`，仅用于已将对象持久化到 `/data/objects` 的受管 `gateway-standalone` 原实例。未设置时按 50 MiB 处理；拒绝重复设置、非受管组合和容器与配置不一致的情况。
+
+确认后将 `GATEWAY_MAX_REQUEST_BODY_BYTES` 和 `GATEWAY_MAX_BODY_RESPONSES` 同步设为所选字节数，`GATEWAY_MAX_BODY_CHAT_COMPLETIONS` 固定为 `52428800`。仅按原镜像重建 Gateway，可能短暂中断。验证环境、原数据卷、依赖容器和现有 API 鉴权；没有模型调用。`unknown` 时核对原任务，不重复提交。回滚镜像不恢复上限。
+
+此操作不修改 Nginx。反向代理需要分别核对 `/v1/responses` 和 `/v1/responses/compact` 的请求体限制；建议只调整这两个精确路径。较大请求会增加并发内存和代理临时磁盘用量，不会增加模型上下文窗口。上线后用无密钥合成请求分别验证两个路径的边界和鉴权。
+
 ### Gateway API 鉴权与密钥轮换
 
 在“服务 → VPS / SSH 部署 → 管理实例”选择操作。只适用于有健康回执的 `gateway-standalone` 原实例，不能同时改端口、镜像或连接。预览不读回密钥、不调用业务接口。确认后由 VPS 在核实过的 Gateway 容器内访问固定的 `127.0.0.1:4200/v1/models`，不跟随重定向，不返回模型列表。

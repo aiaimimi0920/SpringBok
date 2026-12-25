@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { profiles, checkedFiles } from '../cloud/ssh-profiles.mjs';
-import { gatewayProbe, storageProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
+import { gatewayProbe, publicOriginProbe, storageProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
 import { gatewayReleases, verifyRelease } from '../cloud/ssh-releases.mjs';
 
 const gateway = profiles({})[0];
@@ -101,6 +101,20 @@ test('Storage snapshot checks canonical configuration and preserves object bytes
   run('legacy','before',false,false); run('missing','after',false,false); run('wrong','after',true,false);
 });
 
+test('Public origin probe requires matching env and actual management readiness', () => {
+  const origin='https://gateway.example.org', token=crypto.randomUUID();
+  const prelude=`
+    global.fetch=async (url,options)=>{
+      if(url!=='http://127.0.0.1:4200/v1/internal/gateway/readiness'||options.redirect!=='error'||options.headers.authorization!=='Bearer '+process.env.GATEWAY_MANAGEMENT_TOKEN)throw new Error();
+      return Response.json({readiness:{ok:process.env.GOOD==='yes',checks:{publicBaseUrl:process.env.GOOD==='yes'}}});
+    };
+  `;
+  for(const [input,good,expected] of [[origin,'yes',0],[origin,'no',1],['https://other.example.org','yes',1]]) {
+    const result=spawnSync(process.execPath,['-e',prelude+publicOriginProbe],{encoding:'utf8',timeout:5000,input,env:{...process.env,GATEWAY_PUBLIC_BASE_URL:origin,GATEWAY_MANAGEMENT_TOKEN:token,GOOD:good}});
+    assert.equal(result.status,expected); assert.equal(result.stdout,expected?'':'verified'); assert.ok(!result.stdout.includes(token));
+  }
+});
+
 // Run the actual SSH command body in a private home. Intercept Docker argv, never use a host socket.
 const harness = String.raw`
 import contextlib,io,json,os,shlex,sys,subprocess,tempfile,uuid
@@ -139,6 +153,9 @@ def fake(argv, **opts):
     elif args[0] == 'inspect': out = json.dumps([containers[args[-1]]])
     elif args[0] == 'exec':
         assert args[1:5] == ['-i',next(k for k in containers if k.startswith('gateway')),'node','-e']
+        if args[5] == data['publicOrigin']:
+            assert 'GATEWAY_PUBLIC_BASE_URL='+opts['input']+'\n' in (root/'.env').read_text()
+            return subprocess.CompletedProcess(argv,0,stdout='failed' if failure=='public-after' else 'verified')
         if args[5] == data['storage']:
             assert opts['input'] in ('before','after')
             if failure == 'storage-before' and opts['input'] == 'before': raise subprocess.CalledProcessError(1,argv)
@@ -205,6 +222,7 @@ def run(mode,expected,credentials=None):
     if expected == 'healthy' and plan['action'].endswith('-api'):
         assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
     if expected == 'healthy' and plan['action'] == 'persist-objects': assert result['storageReady'] is True
+    if expected == 'healthy' and plan['action'] == 'set-public-base-url': assert result['publicBaseUrlReady'] is True
     assert all(c*32 not in output.getvalue() for c in 'xyz')
 with tempfile.TemporaryDirectory() as directory:
     os.environ['HOME'] = directory
@@ -294,9 +312,17 @@ with tempfile.TemporaryDirectory() as directory:
     run('inspect','ready'); run('apply','healthy'); run('reconcile','healthy')
     assert len(changes)==4 and (root/'.env').read_text()==legacy+'AI_GATEWAY_OBJECT_STORAGE_DRIVER=local\nAI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR=/data/objects\n'
     failure='storage-after'; run('reconcile','unstarted'); failure=None
-    advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
+    saved=(root/'.env').read_text(); advance('set-public-base-url')
+    for value in ['http://gateway.example.org','https://gateway.example.org/v1','https://a.example.org\nEXTRA=1','https://user@a.example.org']:
+        plan['publicBaseUrl']=value; run('inspect','unstarted')
+    plan['publicBaseUrl']='https://gateway.example.org'
+    run('inspect','ready'); assert (root/'.env').read_text()==saved and len(changes)==4
+    run('apply','healthy'); run('reconcile','healthy')
+    assert len(changes)==5 and (root/'.env').read_text()==saved+'GATEWAY_PUBLIC_BASE_URL=https://gateway.example.org\n'
+    failure='public-after'; run('reconcile','unstarted'); failure=None
+    del plan['publicBaseUrl']; advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
     assert not (root/(plan['taskId']+'.done')).exists()
-    run('reconcile','unstarted'); assert len(changes)==5
+    run('reconcile','unstarted'); assert len(changes)==6
     print((root/(first+'.json')).read_text())
 `;
 
@@ -307,7 +333,7 @@ test('SSH remote ownership, conflict, interrupted preparation, install and guard
   const files = source ? await checkedFiles(gateway, read) : Object.fromEntries(gateway.files.map(n => [n, 'fixture']));
   const args = container ? ['run','--rm','--network=none','-i',container,'python','-I','-c',harness] : ['-I','-c',harness];
   const result = spawnSync(container ? 'docker' : 'python3',args,{ encoding:'utf8', timeout:30000,
-    input:JSON.stringify({command:remoteCommand, program:remoteProgram, probe:gatewayProbe, storage:storageProbe, profile:gateway, files}) });
+    input:JSON.stringify({command:remoteCommand, program:remoteProgram, probe:gatewayProbe, publicOrigin:publicOriginProbe, storage:storageProbe, profile:gateway, files}) });
   assert.equal(result.status,0,result.stderr);
   if (!source) return;
   assert.deepEqual(JSON.parse(readFileSync(join(source,'springbok.ssh.json'))),gateway);

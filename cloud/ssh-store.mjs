@@ -11,11 +11,18 @@ const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
 const active = ['queued', 'running', 'executing'];
 const apiAction = action => ['verify-api','rotate-api'].includes(action);
+const publicOriginAction = action => action === 'set-public-base-url';
+export function validPublicOrigin(value) {
+  return typeof value === 'string' && value.length <= 261 &&
+    /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(value);
+}
 const row = (sql, id) => sql.exec('SELECT * FROM ssh_tasks WHERE id=?', id).toArray()[0];
 const busy = sql => sql.exec("SELECT * FROM ssh_tasks WHERE status IN ('queued','running','executing') LIMIT 1").toArray()[0];
 function select(sql, env, draft, preview = false) {
   const versioned = Object.hasOwn(draft, 'release');
-  exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : [])]);
+  const publicOrigin = publicOriginAction(draft.action);
+  exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : []), ...(publicOrigin ? ['publicBaseUrl'] : [])]);
+  if (publicOrigin) need(draft.app === 'gateway-standalone' && validPublicOrigin(draft.publicBaseUrl));
   const { connection, project, action, image, port, app, taskId } = draft;
   if (versioned) {
     need(app === 'gateway-standalone' && ['install','update'].includes(action));
@@ -36,15 +43,16 @@ function select(sql, env, draft, preview = false) {
     if (action === 'rollback') need(image !== prior.image && sql.exec(
       "SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.image')=? LIMIT 1", key, image).toArray().length);
     else if (action === 'update') need(image !== prior.image);
-    else if (apiAction(action) || action === 'persist-objects') need(profile.id === 'gateway-standalone' && image === prior.image);
+    else if (apiAction(action) || action === 'persist-objects' || publicOrigin) need(profile.id === 'gateway-standalone' && image === prior.image);
     else need(['verify','restart'].includes(action) && image === prior.image);
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
-    ...(versioned ? { release: draft.release } : {}),
+    ...(versioned ? { release: draft.release } : {}), ...(publicOrigin ? { publicBaseUrl: draft.publicBaseUrl } : {}),
     instance: prior?.instance ?? taskId, previous: prior?.image ?? null, head: prior?.taskId ?? null, latest: last?.id ?? null };
 }
 const draftOf = p => ({ connection: p.connection, project: p.project, action: p.action,
-  image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId, ...(p.release ? { release:p.release } : {}) });
+  image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId, ...(p.release ? { release:p.release } : {}),
+  ...(publicOriginAction(p.action) ? { publicBaseUrl:p.publicBaseUrl } : {}) });
 function validateSecrets(plan, credentials) {
   if (plan.profile.id !== 'gateway-standalone' || !['install','rotate-api'].includes(plan.action)) return need(credentials === null);
   exact(credentials, plan.action === 'install' ? ['management','apiKey'] : ['apiKey']);
@@ -56,8 +64,9 @@ function transition(sql, id, from, to) {
 }
 function receipt(plan, value) {
   const api = apiAction(plan.action);
-  const storage = plan.action === 'persist-objects';
-  exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : []), ...(storage ? ['storageReady'] : [])]);
+  const storage = plan.action === 'persist-objects', publicOrigin = publicOriginAction(plan.action);
+  exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : []), ...(storage ? ['storageReady'] : []), ...(publicOrigin ? ['publicBaseUrlReady'] : [])]);
+  if (publicOrigin) need(value.publicBaseUrlReady === true);
   if (storage) need(value.storageReady === true);
   if (api) need(value.apiAuth === (plan.action === 'rotate-api' ? 'rotated' : 'verified'));
   need(value.taskId === plan.taskId && value.instance === plan.instance && value.image === plan.image && value.status === 'healthy');

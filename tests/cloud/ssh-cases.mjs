@@ -126,6 +126,26 @@ test('Gateway persistent objects require owned current image, no credentials and
   assert.equal((await call()).tasks[0].status,'healthy');
 });
 
+test('Gateway public origin is explicit HTTPS only, pinned to current managed image and verified receipt', async t => {
+  const {call,stub,draft,preview} = await setup(t);
+  const run = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  const action='set-public-base-url', project='sb-origin-unknown', publicBaseUrl='https://gateway.example.org';
+  await call('/preview',draft({action,project,publicBaseUrl}),409);
+  await run(await preview({project}));
+  for (const value of ['http://gateway.example.org','https://gateway.example.org/v1','https://a.example.org?x=1','https://user@a.example.org','https://127.0.0.1','https://a.example.org\nX=1']) {
+    await call('/preview',draft({action,project,publicBaseUrl:value}),409);
+  }
+  await call('/preview',draft({action,project,publicBaseUrl,image:image2}),409);
+  const change=await preview({action,project,publicBaseUrl});
+  assert.equal(change.plan.publicBaseUrl,publicBaseUrl);
+  await call('/submit',{...change,plan:{...change.plan,publicBaseUrl:'https://other.example.org'}},409);
+  await call('/submit',{...change,credentials},409);
+  await run(change);
+  assert.equal((await call()).tasks[0].status,'unknown');
+  await call('/preview',draft({action,project,publicBaseUrl}),409);
+  await call('/reconcile',{taskId:change.plan.taskId}); assert.equal((await call()).tasks[0].status,'healthy');
+});
+
 test('IAP target isolation, encrypted identity, rotation CAS and deployment after restart', async t => {
   const { f,call,stub,preview } = await setup(t);
   const { account } = await accountFixture();

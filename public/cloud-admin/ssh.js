@@ -1,5 +1,5 @@
 const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像',
-  'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥' };
+  'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥', 'persist-objects':'持久化对象存储' };
 const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
   executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', unknown:'结果未知，后续写入已阻止' };
 function el(tag, text = '', css = '') {
@@ -87,7 +87,7 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
   for (const input of [connection, app, project, port]) input.disabled = !!instance;
   const rollback = instance?.images.filter(d => d !== instance.image) ?? [];
   const choices = instance ? ['verify','update','restart', ...(rollback.length ? ['rollback'] : [])] : ['install'];
-  if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api');
+  if (instance?.profile.id === 'gateway-standalone') choices.push('verify-api','rotate-api','persist-objects');
   const action = field(grid, 'VPS 操作', choices.map(a => [a,actions[a]]));
   const version = field(grid, 'Gateway 稳定版', []), status = el('p');
   status.setAttribute('role','status');
@@ -193,7 +193,8 @@ export function sshPanel(session, page) {
         const grid = el('div','','form-grid'); content.append(grid);
         keys = rotate ? [field(grid,'新 API 密钥（32–128 位）','password'),field(grid,'重复新 API 密钥','password')] :
           [field(grid,'管理令牌（32–128 位）','password'), field(grid,'API 密钥（32–128 位）','password')];
-      } else if (plan.action !== 'verify' && !verifyApi) content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
+      } else if (plan.action === 'persist-objects') content.append(el('p','将对象存储固定到 /data/objects，仅重建 Gateway，服务可能短暂中断。'));
+      else if (plan.action !== 'verify' && !verifyApi) content.append(el('p','可能中断服务；镜像回滚不恢复数据。'));
       const confirm = button(rotate ? '确认轮换 API 密钥' : verifyApi ? '确认核验 API 鉴权' : '确认 SSH 部署', () => {
         if (Date.now() >= expiresAt) { render(); notice.textContent = '预览已过期'; return; }
         if (keys && keys.some(k => !/^[a-zA-Z0-9_-]{32,128}$/.test(k.value))) {
@@ -238,7 +239,7 @@ export function sshPanel(session, page) {
     }
     for (const { plan, status, created } of snapshot.tasks) {
       const api = ['rotate-api','verify-api'].includes(plan.action);
-      const label = api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
+      const label = plan.action === 'persist-objects' && status === 'healthy' ? '持久化验证通过' : api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
       content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]} · ${label} · ${plan.taskId}`));
       if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
       if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {

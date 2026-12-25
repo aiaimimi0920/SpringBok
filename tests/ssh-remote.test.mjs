@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { profiles, checkedFiles } from '../cloud/ssh-profiles.mjs';
-import { gatewayProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
+import { gatewayProbe, storageProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
 import { gatewayReleases, verifyRelease } from '../cloud/ssh-releases.mjs';
 
 const gateway = profiles({})[0];
@@ -71,6 +71,36 @@ test('Gateway auth probe requires anonymous denial, current access and retired d
   probe([],false,retired); probe([200],false); probe([401,302],false); probe([401,200,200],false);
 });
 
+test('Storage snapshot checks canonical configuration and preserves object bytes without exporting them', () => {
+  // Map only the two fixed directories to test-owned temporary locations.
+  const cwd = mkdtempSync(join(tmpdir(),'ssh-storage-'));
+  const prelude = `const fs = require('node:fs'), path = require('node:path');
+    const base=process.env.FIXTURE_ROOT, mode=process.env.FIXTURE_CASE;
+    const target=path.join(base,'data','objects'), legacy=path.join(base,'app','.runtime','ai-gateway-objects');
+    fs.mkdirSync(target,{recursive:true}); fs.mkdirSync(legacy,{recursive:true});
+    fs.writeFileSync(path.join(target,'object'),mode==='changed'?'different':'private-bytes');
+    if (mode==='legacy') fs.writeFileSync(path.join(legacy,'object'),'unmigrated');
+    process.cwd=()=>'/app';
+    const map = x => typeof x==='string' && (x.startsWith('/data')||x.startsWith('/app')) ? path.join(base,...x.split('/').filter(Boolean)) : x;
+    for (const name of ['lstatSync','readdirSync','openSync']) { const original=fs[name]; fs[name]=(x,...args)=>original(map(x),...args); }
+    const Module=require('node:module'), load=Module._load;
+    Module._load=(name,...args)=>name==='node:path'?path.posix:load(name,...args);
+  `;
+  function run(mode, phase, configured, expected) {
+    const env = {...process.env,FIXTURE_ROOT:join(cwd,mode),FIXTURE_CASE:mode};
+    for (const k of ['AI_GATEWAY_OBJECT_STORAGE_DRIVER','AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR','OBJECT_STORAGE_DRIVER','OBJECT_STORAGE_LOCAL_DIR','CREDENTIAL_OBJECT_STORAGE_LOCAL_DIR']) delete env[k];
+    if (configured) { env.AI_GATEWAY_OBJECT_STORAGE_DRIVER='local'; env.AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR='/data/objects'; }
+    if (mode==='wrong') env.AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR='/tmp/objects';
+    const result = spawnSync(process.execPath,['-e','(()=>{'+prelude+'})();'+storageProbe],{encoding:'utf8',timeout:5000,input:phase,env});
+    assert.equal(result.status,expected?0:1); assert.doesNotMatch(result.stdout,/private-bytes|unmigrated/);
+    if (expected) return JSON.parse(result.stdout);
+  }
+  const before=run('before','before',false,true), after=run('after','after',true,true);
+  assert.equal(before.count,1); assert.deepEqual(before,after);
+  assert.notEqual(run('changed','after',true,true).digest,before.digest);
+  run('legacy','before',false,false); run('missing','after',false,false); run('wrong','after',true,false);
+});
+
 // Run the actual SSH command body in a private home. Intercept Docker argv, never use a host socket.
 const harness = String.raw`
 import contextlib,io,json,os,shlex,sys,subprocess,tempfile,uuid
@@ -109,6 +139,12 @@ def fake(argv, **opts):
     elif args[0] == 'inspect': out = json.dumps([containers[args[-1]]])
     elif args[0] == 'exec':
         assert args[1:5] == ['-i',next(k for k in containers if k.startswith('gateway')),'node','-e']
+        if args[5] == data['storage']:
+            assert opts['input'] in ('before','after')
+            if failure == 'storage-before' and opts['input'] == 'before': raise subprocess.CalledProcessError(1,argv)
+            if opts['input'] == 'after':
+                assert 'AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR=/data/objects' in (root/'.env').read_text()
+            return subprocess.CompletedProcess(argv,0,stdout=json.dumps(dict(count=6,digest=('b' if failure=='storage-after' and opts['input']=='after' else 'a')*64)))
         assert args[5] == data['probe'] and opts['stdin'] is None
         current, retired = json.loads(opts['input'])
         assert current not in str(argv) and (not retired or retired not in str(argv))
@@ -152,7 +188,8 @@ def fake(argv, **opts):
                 cid = 'gateway-'+str(len(changes))
             labels = {'com.docker.compose.service':name,'com.docker.compose.project':plan['project'],**svc['labels']}
             containers[cid] = dict(Config=dict(Image=svc['image'],Labels=labels),State=dict(Running=True,Health=dict(Status='healthy')),
-                NetworkSettings=dict(Ports={'4200/tcp':[dict(HostIp='127.0.0.1',HostPort='4200')]}))
+                NetworkSettings=dict(Ports={'4200/tcp':[dict(HostIp='127.0.0.1',HostPort='4200')]}),
+                Mounts=[dict(Destination='/data',Type='volume',Name=plan['project']+'_gateway_data',RW=True)])
     else: raise AssertionError('unexpected argv')
     return subprocess.CompletedProcess(argv,0,stdout=out)
 def run(mode,expected,credentials=None):
@@ -167,6 +204,7 @@ def run(mode,expected,credentials=None):
         assert result == (dict(status='ready') if failure=='missing-labels' else dict(status='ready',**release))
     if expected == 'healthy' and plan['action'].endswith('-api'):
         assert result['apiAuth'] == ('rotated' if plan['action'] == 'rotate-api' else 'verified')
+    if expected == 'healthy' and plan['action'] == 'persist-objects': assert result['storageReady'] is True
     assert all(c*32 not in output.getvalue() for c in 'xyz')
 with tempfile.TemporaryDirectory() as directory:
     os.environ['HOME'] = directory
@@ -240,9 +278,25 @@ with tempfile.TemporaryDirectory() as directory:
     rotated = (root/'.env').read_text()
     (root/'.env').write_text('modified'); run('reconcile','unstarted')
     (root/'.env').write_text(rotated); run('reconcile','healthy')
+    # Legacy managed .env fixture: removes only the two new defaults and rebuilds
+    # a matching manifest as if originally installed by the old program.
+    import hashlib
+    legacy = ''.join(line+'\n' for line in rotated.splitlines() if not line.startswith('AI_GATEWAY_OBJECT_STORAGE_'))
+    assert 'AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR=/data/objects' in rotated
+    (root/'.env').write_text(legacy)
+    checks = json.loads((root/'checks').read_text()); checks['.env'] = hashlib.sha256((root/'.env').read_bytes()).hexdigest()
+    (root/'checks').write_text(json.dumps(checks))
+    advance('persist-objects')
+    cid = next(k for k in containers if k.startswith('gateway'))
+    mount = containers[cid]['Mounts'][0]; mount['RW']=False; run('inspect','unstarted'); mount['RW']=True
+    failure='storage-before'; run('apply','unstarted'); failure=None
+    assert (root/'.env').read_text()==legacy and len(changes)==3
+    run('inspect','ready'); run('apply','healthy'); run('reconcile','healthy')
+    assert len(changes)==4 and (root/'.env').read_text()==legacy+'AI_GATEWAY_OBJECT_STORAGE_DRIVER=local\nAI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR=/data/objects\n'
+    failure='storage-after'; run('reconcile','unstarted'); failure=None
     advance('rotate-api'); failure='after'; run('apply','unconfirmed',{'apiKey':'w'*32})
     assert not (root/(plan['taskId']+'.done')).exists()
-    run('reconcile','unstarted'); assert len(changes)==4
+    run('reconcile','unstarted'); assert len(changes)==5
     print((root/(first+'.json')).read_text())
 `;
 
@@ -253,7 +307,7 @@ test('SSH remote ownership, conflict, interrupted preparation, install and guard
   const files = source ? await checkedFiles(gateway, read) : Object.fromEntries(gateway.files.map(n => [n, 'fixture']));
   const args = container ? ['run','--rm','--network=none','-i',container,'python','-I','-c',harness] : ['-I','-c',harness];
   const result = spawnSync(container ? 'docker' : 'python3',args,{ encoding:'utf8', timeout:30000,
-    input:JSON.stringify({command:remoteCommand, program:remoteProgram, probe:gatewayProbe, profile:gateway, files}) });
+    input:JSON.stringify({command:remoteCommand, program:remoteProgram, probe:gatewayProbe, storage:storageProbe, profile:gateway, files}) });
   assert.equal(result.status,0,result.stderr);
   if (!source) return;
   assert.deepEqual(JSON.parse(readFileSync(join(source,'springbok.ssh.json'))),gateway);

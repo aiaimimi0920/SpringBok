@@ -106,6 +106,26 @@ test('Gateway API key actions require owned current image, sealed single key and
   assert.equal((await call()).tasks[0].status,'healthy');
 });
 
+test('Gateway persistent objects require owned current image, no credentials and verified storage receipt', async t => {
+  const {call,stub,draft,preview} = await setup(t);
+  const run = async data => { await call('/submit',data); await (await stub()).runPush(); };
+  const action = 'persist-objects', project='sb-storage-unknown';
+  await call('/preview',draft({action,project}),409);
+  await run(await preview({app:'demo-http',project:'sb-web'}));
+  await call('/preview',draft({action,app:'demo-http',project:'sb-web'}),409);
+  await run(await preview({project}));
+  await call('/preview',draft({action,project,image:image2}),409);
+  const change = await preview({action,project});
+  await call('/submit',{...change,credentials},409);
+  await run(change);
+  assert.equal((await call()).tasks[0].status,'unknown');
+  await call('/preview',draft({action,project}),409);
+  await call('/reconcile',{taskId:change.plan.taskId});
+  assert.equal((await call()).tasks[0].status,'healthy');
+  await call('/submit',change); await (await stub()).runPush();
+  assert.equal((await call()).tasks[0].status,'healthy');
+});
+
 test('IAP target isolation, encrypted identity, rotation CAS and deployment after restart', async t => {
   const { f,call,stub,preview } = await setup(t);
   const { account } = await accountFixture();

@@ -22,7 +22,7 @@
 
 ## 只读示例
 
-在仓库根目录使用 Node.js 22+ 的 ES 模块，配置从受限秘密存储注入。下例只读取索引并输出数量，不请求部署。客户端拒绝重定向、核对预期 owner、自动附带 CSRF，不自动确认或重试。
+在仓库根目录使用 Node.js 22+ 的 ES 模块，配置从受限秘密存储注入。下例读取索引和第一个实例的状态，不请求部署。客户端拒绝重定向、核对预期 owner、自动附带 CSRF，不自动确认或重试。
 
 ```js
 import { openManagementClient } from './src/management-client.mjs';
@@ -34,10 +34,11 @@ const api = await openManagementClient({
 const { services } = await api.get('/deployments/services');
 console.log(services.length);
 if (services.length) {
-  const { status } = await api.post('/deployments/service-state', {
+  const state = await api.post('/deployments/service-state', {
     instanceId: services[0].id, reconcile: false,
   });
-  console.log(status);
+  console.log({ status: state.status ?? state.job?.status ?? 'unknown',
+    receipt: state.job?.result?.status ?? null, verification: state.verification?.status ?? null });
 }
 ```
 
@@ -72,6 +73,10 @@ if (services.length) {
 `GET /deployments/services` 返回实例索引。对选中的 `id` 调用 `POST /deployments/service-state`，传 `{instanceId: id, reconcile: false}`。`history` 只列任务摘要；查看某次任务的详情用 `POST /deployments/state` 传 `{taskId}`。导入实例可以没有 taskId，不能把实例 ID 当作任意一次更新的任务 ID。
 
 以下操作都用 POST。计划和确认须使用同一授权，在两分钟内核对目标、资源、版本和风险。`canResume`、`canRestart`、`canSupersede` 只表示可以申请核验，不保证计划通过。见[排错指南](validation.md)。
+
+`submit`、`resume-plan`、`resume-submit` 返回通道冲突时，客户端抛出的错误保留 `status: 409` 和 `code: 'account-lane-busy'`。
+若收到与请求匹配的完整诊断，还可读 `taskId`、`reservation`（本次未尝试登记 `not-attempted` 或已登记 `recorded`）和 `blockingTaskIds`。
+阻塞列表是检查当时同一 owner 的部署任务 ID，去重后最多 4 个；可逐项用 `/deployments/state` 核对。其他 owner、删除操作或登记后才发生的抢占可能没有可列出的 ID，空数组不代表通道空闲。恢复针对已登记任务，不返回 `not-attempted`。
 
 | 路径 | 输入和确认 |
 | --- | --- |

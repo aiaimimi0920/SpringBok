@@ -142,7 +142,7 @@ async function fixture() {
   const locks = () => f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS').then(ns => ns.get(ns.idFromName('deployment-account/v1/' + account)));
   const claim = async (id, keys = []) => (await locks()).claim(auth.ownerId, id, account, 'other/repo/' + id, keys, 'd'.repeat(64));
   const reserve = async () => {
-    const blocker = task(); await claim(blocker);
+    const blocker = task(); await (await locks()).competeAfterInspection(auth.ownerId, blocker, account, 'other/repo/' + blocker, [], 'd'.repeat(64));
     const plan = await value.preview(); assert.equal((await value.submit(plan)).status, 409);
     await (await locks()).release(blocker); return plan;
   };
@@ -241,13 +241,17 @@ test('stale connection and retained account lane reject recovery before resource
   } finally { await x.f.close(); }
   const y = await fixture();
   try {
-    const plan = await y.reserve(), body = await y.confirmation(plan.taskId); await y.claim(task());
-    assert.equal((await y.api('resume-submit', body)).status, 409); assert.equal(y.state.creates, 0);
+    const plan = await y.reserve(), body = await y.confirmation(plan.taskId), blocker = task(); await y.claim(blocker);
+    const conflict = await y.api('resume-submit', body);
+    assert.equal(conflict.status, 409); assert.equal(y.state.creates, 0);
+    assert.deepEqual(conflict.json(), { error: 'account-lane-busy', reservation: 'recorded', taskId: plan.taskId, blockingTaskIds: [blocker] });
     assert.equal((await y.api('resume-plan', { taskId: plan.taskId })).status, 409);
+    await (await y.locks()).release(blocker);
+    assert.equal((await y.api('resume-plan', { taskId: plan.taskId })).status, 200);
   } finally { await y.f.close(); }
 });
 
-test('uninitialized single-account service update blocked by account-lane-busy waits for lane release and resumes once', async () => {
+test('known busy lane leaves the old head intact; a post-check race records the update and resumes once', async () => {
   const f = await previewFixture(preflightBindings);
   const proof = mockPreflight(f.state);
   try {
@@ -265,7 +269,18 @@ test('uninitialized single-account service update blocked by account-lane-busy w
     const update = (await f.service('plan', { ...f.input, sourceSha: updatedSha, instance: { id: first.taskId, previousTaskId: first.taskId } })).json();
     const blocked = await f.submit(update);
     assert.equal(blocked.status, 409);
-    assert.equal(blocked.json().error, 'account-lane-busy');
+    assert.deepEqual(blocked.json(), { error: 'account-lane-busy', reservation: 'not-attempted', taskId: update.taskId, blockingTaskIds: [blocker] });
+    const untouched = (await f.service('service-state', { instanceId: first.taskId, reconcile: false })).json();
+    assert.equal(untouched.taskId, first.taskId); assert.equal(untouched.canUpdate, true);
+    assert.equal((await f.service('state', { taskId: update.taskId })).status, 409);
+    await locks.release(blocker);
+
+    const winner = task();
+    await locks.competeAfterInspection(f.auth.ownerId, winner, account, 'other/repo/winner', [], 'd'.repeat(64));
+    const raced = await f.submit(update);
+    assert.equal(raced.status, 409);
+    assert.deepEqual(raced.json(), { error: 'account-lane-busy', reservation: 'recorded', taskId: update.taskId, blockingTaskIds: [] });
+    assert.equal((await f.submit(update)).json().status, 'preparation-unconfirmed');
     assert.equal(f.state.dispatches, 1);
 
     const unconfirmed = (await f.service('service-state', { instanceId: first.taskId, reconcile: true })).json();
@@ -276,10 +291,10 @@ test('uninitialized single-account service update blocked by account-lane-busy w
     // While the concurrent service still holds the account lane, resume-plan rejects with account-lane-busy without consuming recovery.
     const busyPlan = await f.service('resume-plan', { taskId: update.taskId });
     assert.equal(busyPlan.status, 409);
-    assert.equal(busyPlan.json().error, 'account-lane-busy');
+    assert.deepEqual(busyPlan.json(), { error: 'account-lane-busy', reservation: 'recorded', taskId: update.taskId, blockingTaskIds: [winner] });
     assert.equal((await f.service('service-state', { instanceId: first.taskId, reconcile: true })).json().canResume, true);
 
-    await locks.release(blocker);
+    await locks.release(winner);
     await f.f.restart();
     assert.equal(update.plan.application.preflight.runId, proof.id);
     proof.id++; // A later successful run must not replace the original reservation's proof.

@@ -3,7 +3,19 @@ import { sshAction, runSshJob } from '../../cloud/ssh-store.mjs';
 import { ConnectedDeployment as ConnectedStore, DeploymentLocks as Locks } from '../../cloud/connected-store.mjs';
 export { default, TargetMailbox, OwnerCatalog, NodeMailbox, NodeTelemetry, SbaDeployment } from '../../cloud/worker.mjs';
 export class DeploymentLocks extends Locks {
+  laneSnapshot(...args) { return JSON.stringify(super.inspectLane(...args)); }
+  laneTables() { return this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'deployment_%'").toArray(); }
   claimError(...args) { try { this.claim(...args); return null; } catch (error) { return error.message; } }
+  // Deterministically interleave a different writer after a successful read, before the real claim.
+  competeAfterInspection(...claim) { this.competitor = claim; }
+  inspectLane(...args) {
+    const result = super.inspectLane(...args);
+    if (result.available && this.competitor) {
+      const competitor = this.competitor; this.competitor = null;
+      super.claim(...competitor);
+    }
+    return result;
+  }
 }
 export class ConnectedDeployment extends ConnectedStore {
   async settle(actor, envelope) {

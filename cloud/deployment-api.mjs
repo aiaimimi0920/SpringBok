@@ -2,6 +2,7 @@ import { connectionsEnabled } from './connections-api.mjs';
 import { sbaEnabled, exactSba, deploymentPlanErrors } from './sba-control.mjs';
 import { signSession, sameProof } from './access.mjs';
 import { connectedEnabled, submitConnected, connectedState } from './connected-api.mjs';
+import { LaneConflict } from './deployment-admission.mjs';
 import { serviceIndex, serviceState } from './service-api.mjs';
 import { serviceImportRequest } from './service-import-api.mjs';
 import { serviceDeletionRequest } from './service-deletion-api.mjs';
@@ -77,6 +78,7 @@ export async function adminDeploymentRequest(request,env,session,readBody){
     const expiresAt=Date.now()+120000,taskId='dc-'+crypto.randomUUID().replaceAll('-','');
     return reply({taskId,draft:input,plan:result,expiresAt,confirmation:await signSession(session,'deployment-confirm',[taskId,input,result.digest,expiresAt]),executionEnabled:connectedEnabled(env)});
   }catch(error){
+    if(error instanceof LaneConflict)return reply(error.response(session),409);
     const raw=error?.message,isPlanOrSubmit=['/plan','/submit','/resume-plan','/resume-submit'].some(s=>url.pathname.endsWith(s));
     const mapped=isPlanOrSubmit&&['missing connection','connection unavailable'].includes(raw)?'connection-unavailable':raw;
     const allowed=[...domainPlanErrors,...emailPlanErrors,...(isPlanOrSubmit?deploymentPlanErrors:[])];

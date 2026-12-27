@@ -70,7 +70,7 @@ export async function domainMigrationCase(x, recover=false) {
   assert.equal((await post('submit',changed)).status,409);assert.equal(state.dispatches,1);
   if(recover){
     const blocker='dc-'+'2'.repeat(32);
-    await lock.claim(auth.ownerId,blocker,account,'other/repo/busy',[],'d'.repeat(64));
+    await lock.competeAfterInspection(auth.ownerId,blocker,account,'other/repo/busy',[],'d'.repeat(64));
     assert.equal((await post('submit',bare(ticket))).json().error,'account-lane-busy');
     assert.equal((await x.service('resume-plan',{taskId:ticket.taskId})).json().error,'account-lane-busy');
     await lock.release(blocker); await f.restart();

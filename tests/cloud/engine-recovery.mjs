@@ -66,13 +66,15 @@ for (const lose of [false,true]) test(`workerd: inspected same-release recovery,
     assert.ok(submitted.some(r=>r.status===200),JSON.stringify(submitted));assert.equal(state.dispatches,2);
     assert.equal((await service('inspect',ids)).status,409);
     const response=await machine();assert.equal(response.status,lose?403:200);assert.equal(transfers,1);
+    // Read the permit from the issuing worker before restart closes its response stream.
+    const current=lose?null:await response.json();
     assert.equal((await machine()).status,403);assert.equal(transfers,1);
     await f.restart();
     const next=(await api('state',{taskId:plan.taskId})).json();
     assert.deepEqual(next.engine.history.map(e=>e.phase),lose?['intent']:['intent','transferred']);
     assert.equal((await api('state',{taskId})).json().job.status,'failed');
     if(lose)return;
-    const current=await response.json();assert.equal(current.request.sourceSha,permit.request.sourceSha);
+    assert.equal(current.request.sourceSha,permit.request.sourceSha);
     receipt(current,'succeeded',{checks:['lock-owner-verified','resource-versions-verified','data-preserved','service-ready','lock-released','retry-completed'].map(id=>({id,passed:true}))});
     assert.equal((await api('reconcile',{taskId:plan.taskId})).json().job.status,'succeeded');
   }finally{await f.close();}

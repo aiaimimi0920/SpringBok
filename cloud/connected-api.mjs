@@ -8,7 +8,8 @@ import { githubSourcePack, SOURCE_CONTENT_TYPE } from '../src/sba/source.mjs';
 import { createSbaOidcVerifier } from './sba-oidc.mjs';
 import { sbaMachineRequest } from './sba-api.mjs';
 import { signSession, sameProof } from './access.mjs';
-import { deploymentTargets } from './deployment-contract.mjs';
+import { deploymentAccountIds, deploymentTargets } from './deployment-contract.mjs';
+import { checkDeploymentLanes, LaneConflict } from './deployment-admission.mjs';
 import { continuesInstance, createsResources } from './service-preview.mjs';
 import { deploymentIdentities, legacyIdentities } from './deployment-ownership.mjs';
 import { parallelScope } from './deployment-lanes.mjs';
@@ -26,37 +27,39 @@ export async function submitConnected(env,session,input){
   requireSba(Number.isSafeInteger(input.expiresAt)&&input.expiresAt>Date.now()&&input.expiresAt<=Date.now()+120000&&sameProof(input.confirmation,await signSession(session,'deployment-confirm',[input.taskId,input.draft,input.plan.digest,input.expiresAt])));
   const vault=vaultFor(env,session.actor),existing=await vault.deploymentRecord(session.actor,input.taskId);
   if(existing){requireSba(existing.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
-  let plan;
-  try{plan=await vault.deploymentDraft(session.actor,input.draft);}catch(error){
-    // A concurrent identical submit can reserve this task while source/parent
-    // validation is awaiting I/O. It may only read the already accepted task.
+  const plan=await reviewSubmission(env,session,input,vault).catch(async error=>{
+    // A concurrent identical submit may have reserved while revalidating or inspecting lanes.
     const race=await vault.deploymentRecord(session.actor,input.taskId);
-    if(race){requireSba(race.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
-    throw error;
-  }
+    if(!race)throw error;
+    requireSba(race.digest===input.plan.digest);return null;
+  });
+  if(!plan)return connectedState(env,session.actor,input.taskId);
+  requireSba(input.expiresAt>Date.now());
+  const reservation=await vault.reserveDeployment(session.actor,input.taskId,plan);
+  if(reservation.alreadyReserved)return connectedState(env,session.actor,input.taskId);
+  return executeReserved(env,session.actor,input.taskId,plan,reservation);
+}
+async function reviewSubmission(env,session,input,vault){
+  const plan=await vault.deploymentDraft(session.actor,input.draft);
   requireSba(['preview','rehearse','destroy-preview','repair','recover','supersede'].includes(input.draft.action)&&canonicalSba(plan)===canonicalSba(input.plan));
   const accountId=plan.accounts?.runtime.accountId??plan.resources[Object.keys(plan.resources)[0]]?.accountId??(await vault.snapshot(session.actor)).connections.find(r=>r.id===plan.connections.cloudflare.id)?.target;
   requireSba(/^[a-f0-9]{32}$/.test(accountId));
   // 检查最终公开配置，而非只查资源声明；这是配置冲突保护，不是对应用代码的沙箱。
   const legacy=legacyIdentities(sbaPolicy(env).configuration),observed=deploymentIdentities(plan);
   requireSba(observed.length<=256);requirePlan(observed.every(value=>!legacy.includes(value)),'resource-identity-conflict');
-  requireSba(input.expiresAt>Date.now());
-  const reservation=await vault.reserveDeployment(session.actor,input.taskId,plan);
-  if(reservation.alreadyReserved)return connectedState(env,session.actor,input.taskId);
-  return executeReserved(env,session.actor,input.taskId,plan,reservation);
+  // Repair/recovery transfer the parent's occupied lane; supersession has its own seal.
+  if(!plan.supersedes&&!['repair','recover'].includes(plan.operation?.action))
+    await checkDeploymentLanes(env,session.actor,input.taskId,plan,deploymentAccountIds(plan,accountId));
+  return plan;
 }
 export async function executeReserved(env,owner,taskId,plan,reservation,recoveryId=null){
   const vault=vaultFor(env,owner),accountId=reservation.accountId;
-  const accountIds=reservation.accountIds??[accountId],targets=deploymentTargets(plan.application.declaration,plan.configuration);
-  for(const id of accountIds){
-    const resources=Object.values(plan.resources).filter(row=>row.accountId===id);
-    const keys=[...new Set([...resources.flatMap(row=>plan.accounts?[row.name]:[row.remoteId,row.name]),...targets.filter(t=>!t.accountId||t.accountId===id).map(t=>t.value)].map(value=>'identity:'+value))];
-    const continuation=continuesInstance(plan)?{instanceId:plan.operation.instanceId,previousTaskId:plan.operation.previousTaskId,
-      ...(plan.operation.action==='update'&&plan.operation.domainMigration?{domainMigration:plan.operation.domainMigration}:{})}:null;
-    const observed=deploymentIdentities(plan,id);
-    if(plan.operation?.action==='recover')await accountStub(env,id).claimRecovery(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
-    else if(plan.operation?.action==='repair')await accountStub(env,id).claimRepair(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
-    else await accountStub(env,id).claim(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,accountIds.length===1&&parallelScope(plan)!==null);
+  const accountIds=reservation.accountIds??[accountId];
+  try {
+    await claimDeployment(env,owner,taskId,plan,accountIds);
+  } catch (error) {
+    if (error?.message === 'account-lane-busy') throw new LaneConflict(taskId, 'recorded');
+    throw error;
   }
   if(createsResources(plan))plan=await vault.provisionDeployment(owner,taskId,plan,recoveryId);
   // Bind generated IDs as well as names before the runner can receive credentials.
@@ -68,6 +71,19 @@ export async function executeReserved(env,owner,taskId,plan,reservation,recovery
   const executor=createGithubExecutor(plan.policy.github,{token:env.SBA_GITHUB_TOKEN});
   const outcome=await executor.dispatch(request,plan.application.manifest);
   return {...await stub.attachRun(owner,taskId,outcome),taskId};
+}
+async function claimDeployment(env,owner,taskId,plan,accountIds){
+  const targets=deploymentTargets(plan.application.declaration,plan.configuration);
+  for(const id of accountIds){
+    const resources=Object.values(plan.resources).filter(row=>row.accountId===id);
+    const keys=[...new Set([...resources.flatMap(row=>plan.accounts?[row.name]:[row.remoteId,row.name]),...targets.filter(t=>!t.accountId||t.accountId===id).map(t=>t.value)].map(value=>'identity:'+value))];
+    const continuation=continuesInstance(plan)?{instanceId:plan.operation.instanceId,previousTaskId:plan.operation.previousTaskId,
+      ...(plan.operation.action==='update'&&plan.operation.domainMigration?{domainMigration:plan.operation.domainMigration}:{})}:null;
+    const observed=deploymentIdentities(plan,id);
+    if(plan.operation?.action==='recover')await accountStub(env,id).claimRecovery(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
+    else if(plan.operation?.action==='repair')await accountStub(env,id).claimRepair(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,plan.operation.context);
+    else await accountStub(env,id).claim(owner,taskId,id,`${plan.application.repository}/${plan.policy.environment}`,keys,plan.digest,observed,continuation,accountIds.length===1&&parallelScope(plan)!==null);
+  }
 }
 export async function connectedStateBundle(env,owner,taskId,reconcile=false,fallbackEntry=undefined){
   connectedTaskId(taskId);const stub=connectedStub(env,taskId);

@@ -3,7 +3,7 @@ import { requirePlan, requireSba } from './sba-control.mjs';
 // Not a valid task ID. Old controllers must see a busy account, not an empty
 // legacy lane, for as long as any parallel task is active.
 const SHARED = 'scoped-deployments/v1';
-const capacity = 4;
+export const laneCapacity = 4;
 
 export function parallelScope(plan) {
   const d = plan.application.declaration;
@@ -21,13 +21,26 @@ export function activeTask(sql, task) {
   return current === SHARED ? sql.exec('SELECT 1 FROM deployment_active WHERE task=?', task).toArray().length === 1 : current === task;
 }
 
-export function availableLane(sql, owner, scope) {
+// Same predicate for a read-only admission check and the authoritative claim transaction.
+// A busy lane need not have a visible deployment (different owner or deletion operation).
+export function laneStatus(sql, owner, scope) {
   const current = lane(sql);
-  if (current === null) return;
-  requirePlan(scope !== null && current === SHARED, 'account-lane-busy');
-  const rows = sql.exec('SELECT owner,scope FROM deployment_active').toArray();
-  requireSba(rows.length > 0);
-  requirePlan(rows.length < capacity && rows.every(r => r.owner === owner && r.scope !== scope), 'account-lane-busy');
+  if (current === null) return { available: true };
+  if (current !== SHARED) {
+    const row = sql.exec('SELECT identity FROM deployment_claims WHERE task=?', current).toArray()[0];
+    const claim = row && JSON.parse(row.identity);
+    const visible = claim?.owner === owner && claim.taskId === current && !claim.superseded;
+    return { available: false, blockingTaskIds: visible ? [current] : [] };
+  }
+  const rows = sql.exec('SELECT task,owner,scope FROM deployment_active ORDER BY task').toArray();
+  requireSba(rows.length > 0 && rows.length <= laneCapacity);
+  const conflicts = rows.filter(r => scope === null || rows.length === laneCapacity || r.owner !== owner || r.scope === scope);
+  return conflicts.length ? { available: false, blockingTaskIds: conflicts.filter(r => r.owner === owner).map(r => r.task) }
+    : { available: true };
+}
+
+export function availableLane(sql, owner, scope) {
+  requirePlan(laneStatus(sql, owner, scope).available, 'account-lane-busy');
 }
 
 // Called only inside the same transaction as the permanent resource claims.

@@ -38,6 +38,17 @@ async function apiFixture(t, { permanent = false } = {}) {
   return { ...fixture, grant, call, session, post, configure };
 }
 
+test('deployment key can distinguish an early refusal but receives no blocker IDs', async t => {
+  const x = await apiFixture(t), { csrf } = await x.session();
+  const account = 'a'.repeat(32), ns = await x.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+  await ns.get(ns.idFromName('deployment-account/v1/' + account)).claim(ownerActor, 'dc-' + '7'.repeat(32), account, 'other/repo/env', [], 'a'.repeat(64));
+  const ticket = submitBody((await x.post('plan', x.input, csrf)).json());
+  const blocked = await x.post('submit', ticket, csrf);
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(blocked.json(), { error: 'account-lane-busy', taskId: ticket.taskId, reservation: 'not-attempted', blockingTaskIds: [] });
+  assert.equal(x.state.dispatches, 0);
+});
+
 test('explicit registered domain migration preserves the instance, data, retained claims, isolated previews and subsequent updates', async t => {
   await domainMigrationCase(await apiFixture(t));
 });

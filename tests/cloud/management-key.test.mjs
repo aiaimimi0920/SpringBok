@@ -62,6 +62,29 @@ test('shared API guides cover deployment operations advertised by the management
   assert.deepEqual(new Set([...shared, ...extra]), new Set(routes.POST.filter(route => route.startsWith('/deployments/'))));
 });
 
+test('management client exposes only bounded same-owner blockers and does not retry or register on refusal', async t => {
+  const x = await fixture(t, serviceFixture), { f, input, state } = x;
+  const account = 'a'.repeat(32), blocker = 'dc-' + randomUUID().replaceAll('-', '');
+  const ns = await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+  const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
+  await locks.claim(ownerActor, blocker, account, 'other/repo/env', [], 'a'.repeat(64));
+  let submits = 0;
+  const client = await openManagementClient({ origin, apiKey: key, ownerId: ownerActor }, { fetchImpl(url, options) {
+    if (url.endsWith('/deployments/submit')) submits++;
+    return f.mf.dispatchFetch(url, options);
+  } });
+  const { executionEnabled, ...ticket } = await client.post('/deployments/plan', input);
+  await assert.rejects(client.post('/deployments/submit', ticket), { status: 409, code: 'account-lane-busy',
+    taskId: ticket.taskId, reservation: 'not-attempted', blockingTaskIds: [blocker] });
+  assert.deepEqual((await client.get('/deployments/services')).services, []);
+  assert.equal(submits, 1); assert.equal(state.dispatches, 0);
+  await locks.release(blocker);
+  await client.post('/deployments/submit', ticket);
+  assert.equal(state.dispatches, 1);
+  const current = await client.post('/deployments/service-state', { instanceId: ticket.taskId, reconcile: false });
+  assert.equal(current.status ?? current.job?.status, 'dispatched');
+});
+
 test('management grant can review and replace an unstarted update without a new instance', async t => {
   const f = await fixture(t, previewFixture);
   const { draft, update } = await blockedUpdate(f);

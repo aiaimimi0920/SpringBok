@@ -49,7 +49,7 @@ export function supersedeUpdate(state, trigger, { element, request, refresh, not
     if (submitting || !body || !current() || !dialog.open) return;
     submitting = submit.disabled = cancel.disabled = true; message.textContent = '正在提交…';
     try { await request('/api/admin/deployments/submit', body); if (current()) notice(''); }
-    catch { if (current()) notice('替换结果未确认，请核对实例任务状态。', 'error'); }
+    catch (error) { if (current()) notice(error.reservation ? error.message : '替换结果未确认，请核对实例任务状态。', 'error'); }
     finally { dialog.close(); if (current()) await refresh(); }
   };
   document.body.append(dialog); dialog.showModal();
@@ -84,7 +84,7 @@ export async function resumePreparation(state, trigger, { request, refresh, noti
     busy = true; submit.disabled = true; cancel.disabled = true; message.textContent = `正在${title}…`;
     const { instance, ...body } = plan;
     try { await request('/api/admin/deployments/' + route + '-submit', body); if (current()) notice(''); }
-    catch { if (current()) notice(`${title}未确认，请查看原任务状态；不要新建任务重试。`, 'error'); }
+    catch (error) { if (current()) notice(error.reservation ? error.message : `${title}未确认，请查看原任务状态；不要新建任务重试。`, 'error'); }
     finally { dialog.close(); if (current()) await refresh(); }
   });
 }

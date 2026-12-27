@@ -38,10 +38,16 @@ test('GitHub repository claims are global across Cloudflare accounts and fence b
     const lock = ns.get(ns.idFromName('deployment-account/v1/' + scope));
     await lock.claim('1'.repeat(64), 'dc-' + randomUUID().replaceAll('-', ''), scope, 'other/service/env', [], 'd'.repeat(64));
     const plan = await f.preview();
-    assert.equal((await f.submit(plan)).status, 409);
+    const blocked = await f.submit(plan);
+    assert.equal(blocked.status, 409);
+    assert.deepEqual(blocked.json(), { error: 'account-lane-busy', reservation: 'not-attempted', taskId: plan.taskId, blockingTaskIds: [] });
+    const account = plan.plan.accounts.runtime.accountId;
+    const primary = ns.get(ns.idFromName('deployment-account/v1/' + account));
+    assert.deepEqual(await primary.laneTables(), []);
     assert.equal(f.state.created.length, 0); assert.equal(f.state.dispatches, 0);
     await f.f.restart();
-    assert.equal((await f.submit(plan)).status, 200);
+    assert.equal((await f.submit(plan)).status, 409);
+    assert.equal((await f.api('state', { taskId: plan.taskId })).status, 409);
     assert.equal(f.state.created.length, 0); assert.equal(f.state.dispatches, 0);
   } finally { await f.f.close(); }
 });

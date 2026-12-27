@@ -1,4 +1,5 @@
 import { formatAmount, resourceLabels } from './resource-model.mjs';
+import { deploymentConflict } from './deployment-conflict.mjs';
 
 export const serviceErrors = new Map([
   ['domain-registration-stale', '域名登记已变化，请重新选用域名'],
@@ -27,6 +28,14 @@ export const serviceErrors = new Map([
   ['preflight-expired', '构建预检已过期或时间无效'],
   ['build-proof-unavailable', '可信构建产物缺失或身份不匹配'],
 ]);
+
+export function serviceRequestError(status, path, taskId, result) {
+  const conflict = deploymentConflict(status, path.replace(/^\/api\/admin\//, '/'), taskId, result);
+  if (!conflict) return new Error(serviceErrors.get(result?.error) ?? (path.endsWith('/plan') ? '计划校验失败：检查版本兼容性、连接、资源与公开配置' : '读取或操作未确认，请检查连接权限与平台状态'));
+  const outcome = conflict.reservation === 'not-attempted' ? '本次提交未登记' : `任务 ${taskId} 已登记，请核对原任务`;
+  const blockers = conflict.blockingTaskIds.length ? `。占用任务：${conflict.blockingTaskIds.join('、')}` : '';
+  return Object.assign(new Error(`执行通道已占用，${outcome}${blockers}`), conflict);
+}
 
 export const statusText = status => ({
   loading: '正在读取', submitting: '正在提交', dispatching: '正在派发', dispatched: '等待执行',

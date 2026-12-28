@@ -8,10 +8,10 @@ import { githubSourcePack, SOURCE_CONTENT_TYPE } from '../src/sba/source.mjs';
 import { createSbaOidcVerifier } from './sba-oidc.mjs';
 import { sbaMachineRequest } from './sba-api.mjs';
 import { signSession, sameProof } from './access.mjs';
-import { deploymentAccountIds, deploymentTargets } from './deployment-contract.mjs';
+import { deploymentAccountIds } from './deployment-contract.mjs';
 import { checkDeploymentLanes, LaneConflict } from './deployment-admission.mjs';
 import { continuesInstance, createsResources } from './service-preview.mjs';
-import { deploymentIdentities, legacyIdentities } from './deployment-ownership.mjs';
+import { deploymentIdentities, deploymentKeys, legacyIdentities } from './deployment-ownership.mjs';
 import { parallelScope } from './deployment-lanes.mjs';
 import { sbaDiagnosticHeaders } from '../src/sba/diagnostics.mjs';
 import { missingDeadlineReceipt } from './late-receipt.mjs';
@@ -80,10 +80,8 @@ export async function executeReserved(env,owner,taskId,plan,reservation,recovery
   return {...await stub.attachRun(owner,taskId,outcome),taskId};
 }
 async function claimDeployment(env,owner,taskId,plan,accountIds){
-  const targets=deploymentTargets(plan.application.declaration,plan.configuration);
   for(const id of accountIds){
-    const resources=Object.values(plan.resources).filter(row=>row.accountId===id);
-    const keys=[...new Set([...resources.flatMap(row=>plan.accounts?[row.name]:[row.remoteId,row.name]),...targets.filter(t=>!t.accountId||t.accountId===id).map(t=>t.value)].map(value=>'identity:'+value))];
+    const keys=deploymentKeys(plan,id);
     const continuation=continuesInstance(plan)?{instanceId:plan.operation.instanceId,previousTaskId:plan.operation.previousTaskId,
       ...(plan.operation.action==='update'&&plan.operation.domainMigration?{domainMigration:plan.operation.domainMigration}:{})}:null;
     const observed=deploymentIdentities(plan,id);

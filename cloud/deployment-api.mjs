@@ -4,6 +4,7 @@ import { signSession, sameProof } from './access.mjs';
 import { connectedEnabled, submitConnected, connectedState } from './connected-api.mjs';
 import { LaneConflict } from './deployment-admission.mjs';
 import { queueRequest } from './deployment-queue.mjs';
+import { deploymentHealth } from './deployment-health.mjs';
 import { serviceIndex, serviceState } from './service-api.mjs';
 import { serviceImportRequest } from './service-import-api.mjs';
 import { serviceDeletionRequest } from './service-deletion-api.mjs';
@@ -46,6 +47,7 @@ export async function adminDeploymentRequest(request,env,session,readBody){
   try{
     const input=await readBody(request,131072);
     if(session.automation){
+      requireSba(!Object.hasOwn(input,'healthCheck'));
       const route=url.pathname.split('/').at(-1),result=await automationDeploymentRequest(env,session,route,input);
       if(route!=='plan')return reply(result);
       const expiresAt=Date.now()+120000,taskId='dc-'+crypto.randomUUID().replaceAll('-','');
@@ -79,10 +81,16 @@ export async function adminDeploymentRequest(request,env,session,readBody){
     if(url.pathname.endsWith('/service-state'))return reply(await serviceState(env,vault,session.actor,input));
     if(url.pathname.endsWith('/submit'))return reply(await submitConnected(env,session,input));
     if(url.pathname.endsWith('/state')||url.pathname.endsWith('/reconcile')){exactSba(input,['taskId']);return reply(await connectedState(env,session.actor,input.taskId,url.pathname.endsWith('/reconcile')));}
-    const result=await vault.deploymentDraft(session.actor,input);
+    const check=Object.hasOwn(input,'healthCheck');
+    if(check)requireSba(!session.apiKey && input.action==='preview' && input.healthCheck===true);
+    const draft=check?{...input}:input;
+    if(check)delete draft.healthCheck;
+    const result=await vault.deploymentDraft(session.actor,draft);
     if(input.action==='application')return reply(result);
+    const checks=check?await deploymentHealth(env,vault,session.actor,result):null;
     const expiresAt=Date.now()+120000,taskId='dc-'+crypto.randomUUID().replaceAll('-','');
-    return reply({taskId,draft:input,plan:result,expiresAt,confirmation:await signSession(session,'deployment-confirm',[taskId,input,result.digest,expiresAt]),executionEnabled:connectedEnabled(env)});
+    const confirmation=checks?.blocked?null:await signSession(session,'deployment-confirm',[taskId,draft,result.digest,expiresAt]);
+    return reply({taskId,draft,plan:result,expiresAt,confirmation,executionEnabled:connectedEnabled(env),...(checks?{checks}:{})});
   }catch(error){
     if(error instanceof LaneConflict)return reply(error.response(session),409);
     const raw=error?.message,isPlanOrSubmit=['/plan','/submit','/resume-plan','/resume-submit'].some(s=>url.pathname.endsWith(s));

@@ -78,9 +78,21 @@ if (services.length) {
 若收到与请求匹配的完整诊断，还可读 `taskId`、`reservation`（本次未尝试登记 `not-attempted` 或已登记 `recorded`）和 `blockingTaskIds`。
 阻塞列表是检查当时同一 owner 的部署任务 ID，去重后最多 4 个；可逐项用 `/deployments/state` 核对。其他 owner、删除操作或登记后才发生的抢占可能没有可列出的 ID，空数组不代表通道空闲。恢复针对已登记任务，不返回 `not-attempted`。
 
+### 确认前体检
+
+首装或升级时，管理站自动在 `POST /deployments/plan` 的 `action: 'preview'` 请求中附加 `healthCheck: true`。管理 API 可选同一字段，受限部署 key 与自动化不支持。省略时保留原计划协议；不能传 `false`。体检不登记任务、不占通道、不派发工作流。精确计划本身不成立（如缺必需构建证明）仍报原错误，不生成确认票。
+
+返回的 `checks` 包括：
+
+- `connections`：逐角色 `{role, status}`，读取结果为 `readable` 或 `unconfirmed`。`writeAccess: 'untested'`，不试写。
+- `resources`：SpringBok 已登记的归属为 `clear`、`conflict` 或 `unconfirmed`；`lane` 为 `free`、`busy` 或 `unconfirmed`。不保证云上不存在未登记资源。
+- `build`：`not-required`、`passed`（精确提交预检）或 `artifacts`（另核验构建索引）。`executor`：执行仓库、工作流和固定标签为 `ready`、`disabled`、`mismatch` 或 `unconfirmed`，不代表有空闲 runner。
+
+`checks.blocked` 为真时 `confirmation: null`，不可提交或排队。仅通道繁忙不阻断签票。还须检查 `executionEnabled`；提交时只取原五个字段 `taskId, draft, plan, expiresAt, confirmation`，不要回传 `checks` 或把 `healthCheck` 加回 `draft`。体检是快照，不替代提交时的计划复核和原子占用。
+
 ### 限时排队与部署操作
 
-管理站在普通首装或升级遇到 `not-attempted` 时可选排队。管理 API 也可在确认票有效期内显式调用 `POST /deployments/queue`，传 submit 的五个字段加 `maxWaitSeconds: 900`。这是单独授权后台在 15 分钟内自动登记该精确计划，不延长原 submit 票；管理授权更早到期则以其为准。关闭页面不取消。受限部署 key、自动化、修复与恢复不支持。
+管理站在普通首装或升级体检发现通道繁忙或提交遇到 `not-attempted` 时可选排队。管理 API 也可在确认票有效期内显式调用 `POST /deployments/queue`，传 submit 的五个字段加 `maxWaitSeconds: 900`。这是单独授权后台在 15 分钟内自动登记该精确计划，不延长原 submit 票；管理授权更早到期则以其为准。关闭页面不取消。受限部署 key、自动化、修复与恢复不支持。即使最初省略体检，出队登记前也会执行体检，阻断时转 `review`。
 
 `POST /deployments/queue-list` 传 `{}` 返回 `queue`，含 `taskId, repository, version, environment, queuedAt, deadline, status`。同一所有者最多 8 个等待项；账户重叠按入队顺序，独立账户可先行。等待不占通道或实例，其他即时提交仍可能抢先。仅保存加密的复核输入（上限 16000 字节）与索引，不保存确认票。轮到时重新核对授权配置、连接、资源时效和计划摘要。`waiting` 可用 `POST /deployments/queue-cancel` 传 `{taskId}` 取消；`expired` 或 `review` 代表未登记、需重新预览，同一接口可标已阅。取消不恢复旧票。队列操作响应丢失时先查队列和原任务，不能另建任务重发。登记与出队同时生效；此后以原任务状态为准，不自动重派，也不能再取消排队。
 

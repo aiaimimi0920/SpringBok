@@ -584,10 +584,11 @@ async function prepare(event) {
       ...(administrator ? { administrator } : {}),
       ...(applicationSecrets ? { applicationSecrets, ...(updateTarget ? { rotateApplicationSecrets: true } : {}) } : {}),
       ...(updateTarget ? { instance: { id: updateTarget.instance.id, previousTaskId: updateTarget.taskId } } : {}) };
-    const result = await request(api + 'plan', body); if (!currentDialog(version, pageVersion)) return; preview = result;
+    const {checks,...result} = await request(api + 'plan', {...body, healthCheck:true}); if (!currentDialog(version, pageVersion)) return;
+    preview = {...result, executionEnabled: result.executionEnabled && checks?.blocked === false && !!result.confirmation};
     const details = element('dl');
     const plan = result.plan;
-    showPreflight(details, plan);
+    showPreflight(details, plan, checks);
     if(administrator)details.append(element('dt','管理员邮箱'),element('dd',adminProfiles.find(row=>row.id===administrator.profile.id).email),element('dt','管理员密码'),element('dd',administrator.override?'本次配置':'已保存的默认密码'));
     for (const [label, value] of [['服务', plan.application.manifest.name], ...(updateTarget ? [['当前版本', `v${updateTarget.instance.application.version} · ${updateTarget.instance.application.sourceSha}`]] : []), ['版本', `v${plan.application.manifest.version} · ${plan.application.sourceSha}`], ['环境', plan.policy.environment], ['账户', connections.find(row => row.id === cloudflare.id)?.accountName ?? connections.find(row => row.id === cloudflare.id)?.target], ['绑定资源', Object.values(plan.resources).map(row => `${resourceLabels[row.kind]} · ${row.name}`).join('、') || '—']]) details.append(element('dt', label), element('dd', value));
     if (automatic) {
@@ -596,6 +597,7 @@ async function prepare(event) {
     }
     const risk = element('p', result.executionEnabled ? updateTarget ? '将保留原资源，对当前线上数据执行该版本的备份和迁移，不使用测试数据覆盖。' : '将运行所选代码并修改目标云资源。' : '部署执行未启用'); risk.dataset.tone = 'warning';
     $('service-review').replaceChildren(details, risk); dialogNotice('');
+    if (preview.executionEnabled && checks.lane === 'busy') offerQueue(result, submit);
   } catch (error) { if (currentDialog(version, pageVersion)) dialogNotice(error instanceof SyntaxError ? 'JSON 配置格式不正确' : error.message, 'error'); }
   finally { if (currentDialog(version, pageVersion)) { busy = false; controls(); if (preview) $('service-back').focus(); } }
 }

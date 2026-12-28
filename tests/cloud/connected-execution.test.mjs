@@ -5,6 +5,31 @@ import { fakeToken } from './connections-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { manifest } from './sba-fixture.mjs';
 const nextTask=()=>`dc-${randomUUID().replaceAll('-','')}`;
+test('opt-in health check aggregates read evidence, pin and ownership without reserving or dispatching', async t => {
+  const { f, auth, post, input, state, api } = await connectedFixture();
+  t.after(() => f.close());
+  const check = async () => (await post({ ...input, healthCheck: true })).json();
+  assert.equal((await post({ ...input, healthCheck: 1 })).status, 409);
+  assert.equal((await post(input)).json().checks, undefined);
+  state.requests.length = 0;
+  const good = await check();
+  assert.deepEqual(good.draft, input); assert.ok(good.confirmation);
+  assert.deepEqual(good.checks, { connections: [{ role: 'github', status: 'readable' }, { role: 'cloudflare', status: 'readable' }],
+    writeAccess: 'untested', resources: 'clear', lane: 'free', build: 'not-required', executor: 'ready', blocked: false });
+  const ns = await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS'), account = 'a'.repeat(32);
+  const locks = ns.get(ns.idFromName('deployment-account/v1/' + account)), blocker = nextTask();
+  await locks.claim(auth.ownerId, blocker, account, 'other/repo/busy', ['identity:test-worker'], 'a'.repeat(64));
+  state.rejectRequest = r => r.url.endsWith('/accounts/' + account); state.executorDisabled = true;
+  const { checks, executionEnabled, ...ticket } = await check();
+  assert.equal(checks.connections[1].status, 'unconfirmed'); assert.equal(checks.executor, 'disabled');
+  assert.equal(checks.lane, 'busy'); assert.equal(checks.resources, 'conflict'); assert.equal(checks.blocked, true);
+  assert.equal(ticket.confirmation, null); assert.equal((await api('submit', ticket)).status, 409);
+  assert.ok(!JSON.stringify(checks).includes(fakeToken)); assert.equal((await api('state', { taskId: ticket.taskId })).status, 409);
+  await locks.release(blocker); state.rejectRequest = null; state.executorDisabled = false; state.executorSha = '9'.repeat(40);
+  const stale = await check(); assert.equal(stale.checks.lane, 'free'); assert.equal(stale.checks.resources, 'conflict');
+  assert.equal(stale.checks.executor, 'mismatch'); assert.equal(stale.confirmation, null);
+  assert.ok(state.requests.every(r => r.method === 'GET')); assert.equal(state.dispatches, 0);
+});
 test('service index projects one head per instance, preserving legacy identity and exact history', async t => {
   const { f, auth } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
   t.after(() => f.close());

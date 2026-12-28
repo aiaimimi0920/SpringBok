@@ -5,6 +5,10 @@ import { serviceBrowser, ready, configureService, reviewService, setServicePageH
 const suite = await serviceBrowser(), { page, input, resource, state, machine, receipt, auth, errors, requests } = suite;
 try {
   await ready(page); await configureService(page, input, resource); await reviewService(page);
+  assert.match(await page.locator('#service-review').textContent(), /工作流已启用 · 版本匹配/);
+  await page.locator('#service-back').click(); state.executorDisabled = true; await reviewService(page);
+  assert.match(await page.locator('#service-review').textContent(), /已停用/); assert.equal(await page.locator('#service-submit').isDisabled(), true);
+  await page.locator('#service-back').click(); state.executorDisabled = false; await reviewService(page);
   assert.match(await page.locator('#service-review').textContent(), /test-database/); assert.equal(await page.locator('#service-submit').isDisabled(), false);
   await page.locator('#service-back').click(); assert.equal(state.dispatches, 0); await reviewService(page);
   const account = 'a'.repeat(32), blocker = 'dc-' + '7'.repeat(32);
@@ -28,6 +32,7 @@ try {
   await page.locator('#service-queue').waitFor({ state: 'hidden' });
   assert.equal(state.dispatches, 0); assert.equal(await page.locator('#service-list > li').count(), 0);
   await configureService(page, input, resource); await reviewService(page);
+  assert.equal(await page.locator('#service-enqueue').isVisible(), true);
   await page.locator('#service-submit').click(); await page.locator('#service-dialog-notice').filter({ hasText: blocker }).waitFor();
   await page.waitForLoadState('networkidle');
   await locks.release(blocker); await page.setViewportSize({ width: 1440, height: 1000 });

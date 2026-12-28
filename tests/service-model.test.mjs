@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText, serviceRequestError } from '../public/cloud-admin/service-model.mjs';
+import { activeJob, boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText, serviceRequestError, unavailableService, verificationStatus } from '../public/cloud-admin/service-model.mjs';
+test('verification labels and polling distinguish uncertain dispatch from uncertain result', () => {
+  for (const status of ['dispatching', 'dispatched', 'running', 'dispatch-unknown']) assert.equal(activeJob(status), true);
+  for (const status of ['succeeded', 'failed', 'unknown', 'unrecognized', undefined]) assert.equal(activeJob(status), false);
+  assert.equal(verificationStatus('dispatch-unknown').label, '验证派发未确认');
+  assert.equal(verificationStatus('failed').detail, '未通过');
+  for (const status of ['unknown', 'unrecognized', undefined]) assert.deepEqual(verificationStatus(status), { label: '验证结果未确认', detail: '未确认', tone: 'warning' });
+});
+test('a failed read keeps prior evidence without retaining action grants or test links', () => {
+  const source = { canObserve: true, canInspect: true, canDeletePreview: true, testUrls: ['https://preview.example'], job: {status:'unknown'}, verification: { status:'succeeded' } };
+  assert.deepEqual(unavailableService(source), { ...source, status:'unavailable', canObserve:false, canInspect:false, canDeletePreview:false, testUrls:[] });
+  assert.equal(source.canObserve, true);
+});
 test('only a matching, bounded lane conflict can restore an unsubmitted ticket', () => {
   const taskId = 'dc-' + '1'.repeat(32), blocker = 'dc-' + '2'.repeat(32);
   const body = { error: 'account-lane-busy', taskId, reservation: 'not-attempted', blockingTaskIds: [blocker] };
@@ -33,8 +45,10 @@ test('identical resource names and IDs in different accounts use separate usage 
   const usage=new Map([['storage/r2',{metrics:[{id:'storage',unit:'bytes'}],samples:{same:{storage:{value:2000000,complete:true}}}}]]);
   assert.equal(resourceMetrics(instance,bound[0],usage)[0].text,'—');assert.equal(resourceMetrics(instance,bound[1],usage)[0].text,'2 MB');
 });
-test('repair never promotes its failed parent to a confirmed version',()=>{
-  const instance={action:'repair',previous:{sourceSha:'old',applicationVersion:'1.0.0'}};
-  for(const status of ['running','unknown','failed'])assert.equal(confirmedVersion({instance,job:{status}}),null);
-  assert.deepEqual(confirmedVersion({instance,job:{status:'succeeded',request:{sourceSha:'new',applicationVersion:'2.0.0'}}}),{version:'2.0.0',sourceSha:'new'});
+test('repair and recovery never promote their failed parent to a confirmed version',()=>{
+  for (const action of ['repair', 'recover']) {
+    const instance={action,previous:{sourceSha:'old',applicationVersion:'1.0.0'}};
+    for(const status of ['running','unknown','failed'])assert.equal(confirmedVersion({instance,job:{status}}),null);
+    assert.deepEqual(confirmedVersion({instance,job:{status:'succeeded',request:{sourceSha:'new',applicationVersion:'2.0.0'}}}),{version:'2.0.0',sourceSha:'new'});
+  }
 });

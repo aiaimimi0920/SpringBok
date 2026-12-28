@@ -88,6 +88,12 @@ GitHub run、源码传输和许可阶段；源码上游仅补充 HTTP 状态与 
 
 [部署 key](api.md) 仅能重新派发 `deploy` 和 `update`；管理站和 [管理 API](management-api.md) 还可处理 `preview`、`destroy-preview`、`repair`。独立 `verify` 不走此流程。具体准备条件见[生命周期](lifecycle.md)。
 
+## 部署结果和可用性验证为什么不同？
+
+`service-state` 的 `job.status` 是原部署回执，`verification.status` 是独立验证回执。管理站在同一行分别显示两者。例如，`deployed-unverified` 和 `succeeded` 可以同时出现：版本已部署，独立可用性检查通过，但不等于完整业务验收；原部署为 `unknown` 时也不能据此确认历史数据已保全。反过来，部署成功后的验证失败不会改写部署结果。
+
+验证处于 `dispatch-unknown` 时，管理站只核对原验证任务，不重新派发。验证结果为 `unknown` 时不当作通过。实例读取失败时，详情中的上次回执只供核对，不能沿用上次的可执行操作。
+
 ## 常见误区
 
 | 现象 | 核查方向 |

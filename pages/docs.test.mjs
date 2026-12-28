@@ -84,6 +84,7 @@ test('both audiences share references and tested examples', async () => {
     'acceptUnverifiedReferences', 'prepareEnrollment', 'delete-reconcile', '不代表线上已启用']) assert.ok(management.includes(text), text);
   const api = await readFile(resolve(root, 'ai-docs/api.md'), 'utf8');
   const validation = await readFile(resolve(root, 'ai-docs/validation.md'), 'utf8');
+  for (const field of ['job.status', 'verification.status', 'deployed-unverified', 'dispatch-unknown']) assert.ok(validation.includes(field), field);
   for (const guide of [management, api, validation]) for (const name of ['account-lane-busy', 'reservation', 'not-attempted', 'recorded', 'blockingTaskIds']) assert.ok(guide.includes(name), name);
   assert.ok(management.includes("state.status ?? state.job?.status ?? 'unknown'"));
   for (const text of ['SBA_API_ORIGIN', 'SBA_DEPLOYMENT_API', 'ownerActor', 'keySha256', 'issuedAt', 'expiresAt: null', '永久 key', '交给其他 AI', 'executionEnabled', '/api/v1/session', 'x-csrf-token', '不代表线上已启用']) assert.ok(api.includes(text), text);

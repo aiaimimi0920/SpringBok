@@ -2,6 +2,7 @@ import { connectedEnabled, executeReserved, reviewTargets, verifyConfirmation } 
 import { connectedTaskId, accountStub } from './connected-store.mjs';
 import { checkDeploymentLanes, LaneConflict } from './deployment-admission.mjs';
 import { parallelScope } from './deployment-lanes.mjs';
+import { deploymentHealth } from './deployment-health.mjs';
 import { connectionsEnabled } from './connections-api.mjs';
 import { openToken, sealToken } from './connections-crypto.mjs';
 import { canonicalSba, exactSba, requireSba, sbaDigest, sbaEnabled } from './sba-control.mjs';
@@ -111,6 +112,7 @@ export async function runQueue(vault) {
       requireSba(plan.digest === row.digest);
       const accounts = await reviewTargets(env, vault, owner, plan);
       requireSba(canonicalSba(accounts) === canonicalSba(data.accounts));
+      requireSba(!(await deploymentHealth(env, vault, owner, plan, accounts)).blocked);
       await checkDeploymentLanes(env, owner, row.task, plan, accounts);
       reservation = await vault.reserveDeployment(owner, row.task, plan, true);
     } catch (error) {

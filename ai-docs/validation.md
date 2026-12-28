@@ -17,6 +17,10 @@ node pages/check-example.mjs /absolute/path/to/your-service
 
 教学文件包含合法 v3 manifest、v2 deployment、一个公开请求样例及 PowerShell 入口。入口只返回 failed / EXAMPLE_NOT_IMPLEMENTED，不执行云写，不为尚未实现的动作生成成功。需要在自己的仓库替换实现，不能直接拿它部署生产。
 
+## 确认前体检未通过
+
+先看[管理计划的检查结果](management-api.md)。连接读取未确认时检查所选账户、仓库和授权；执行器不匹配时核对仓库 ID、工作流 ID 与路径、提交标签指向，不要改用浮动分支。归属冲突时核对实例、环境和资源，已有实例应从原实例升级。仅通道忙可选择排队。读取成功不证明写权限、工作流派发权限或 runner 容量；排队复核失败不等于部署失败。
+
 ## 连接部署的精确提交预检
 
 控制面可设置 `SBA_PREFLIGHT_POLICY`（JSON 字符串）。建议正式环境采用 `required`，未登记仓库也拒绝。分批迁移用 `selected`，仅登记的仓库强制执行；完全不设置沿用原行为。空字符串、未知字段、重复仓库名（忽略大小写）或 ID 均拒绝；每份策略登记 1–100 个仓库。示例值须替换：

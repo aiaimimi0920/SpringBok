@@ -1,5 +1,12 @@
 import { deploymentTargets } from './deployment-contract.mjs';
 
+export function deploymentKeys(plan, accountId) {
+  const targets = deploymentTargets(plan.application.declaration, plan.configuration);
+  const resources = Object.values(plan.resources).filter(row => row.accountId === accountId);
+  return [...new Set([...resources.flatMap(row => plan.accounts ? [row.name] : [row.remoteId, row.name]),
+    ...targets.filter(t => !t.accountId || t.accountId === accountId).map(t => t.value)].map(value => 'identity:' + value))];
+}
+
 export function legacyIdentities(value) {
   if (!value || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, item]) => typeof item === 'string' && ['name', 'url', 'id', 'kvId', 'databaseId', 'bucket', 'bucketName'].includes(key) ? [item] : legacyIdentities(item));

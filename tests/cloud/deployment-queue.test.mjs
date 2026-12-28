@@ -44,6 +44,13 @@ test('cancel and duplicate enqueue cannot resurrect a queued ticket or bypass it
   assert.equal((await api('submit', ticket)).status, 409); assert.equal(state.dispatches, 0); assert.deepEqual(await list(), []);
 });
 
+test('queue rechecks executor availability before reservation', async t => {
+  const { queue, api, taskId, state, release, tick, list } = await fixture(t);
+  assert.equal((await queue()).status, 200); state.executorDisabled = true;
+  await release(); await tick(); assert.equal((await list())[0].status, 'review');
+  assert.equal((await api('state', { taskId })).status, 409); assert.equal(state.dispatches, 0);
+});
+
 for (const status of ['expired', 'review']) test(`waiting intent stops before registration: ${status}`, async t => {
   const { f, queue, api, taskId, state, vault, release, tick, list } = await fixture(t);
   assert.equal((await queue()).status, 200);

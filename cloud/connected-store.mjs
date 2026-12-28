@@ -433,6 +433,16 @@ export class DeploymentLocks extends DurableObject {
       return {bound:true};
     });
   }
+  inspectTargets(owner, scope, keys, instanceId) {
+    const { available } = this.inspectLane(owner, scope);
+    if (instanceId !== null) connectedTaskId(instanceId);
+    requireSba(Array.isArray(keys) && keys.length <= 289 && keys.every(k => typeof k === 'string' && k.length <= 350));
+    const sql = this.ctx.storage.sql, values = JSON.stringify(keys);
+    const tables = sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deployment_keys','import_keys')").toArray().map(r => r.name);
+    const conflict = (tables.includes('deployment_keys') && sql.exec('SELECT 1 FROM deployment_keys WHERE key IN (SELECT value FROM json_each(?)) AND task IS NOT ? LIMIT 1', values, instanceId).toArray().length > 0) ||
+      (tables.includes('import_keys') && sql.exec('SELECT 1 FROM import_keys WHERE key IN (SELECT value FROM json_each(?)) LIMIT 1', values).toArray().length > 0);
+    return { available, conflict };
+  }
   inspectLane(owner, scope, unclaimedTaskId = null) {
     ownerId(owner); requireSba(scope === null || (typeof scope === 'string' && scope.length <= 300));
     if (unclaimedTaskId !== null) connectedTaskId(unclaimedTaskId);

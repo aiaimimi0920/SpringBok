@@ -5,6 +5,7 @@ import { beginPreparationRecovery, inspectPreparationRecovery } from './preparat
 import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './connections-contract.mjs';
 import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs';
 import { verifyConnection } from './connections-provider.mjs';
+import { checkConnections } from './deployment-health.mjs';
 import { resourceInput, discoverResources } from './resources.mjs';
 import { resourceCapacity } from './resource-capacity.mjs';
 import { deploymentInput, deploymentConfiguration, connectionReference, deploymentAccountIds } from './deployment-contract.mjs';
@@ -185,6 +186,7 @@ export class ConnectionVault extends DurableObject {
     });
   }
   ensurePreflight(owner,input){return ensurePreflight(this,owner,input);}
+  checkConnections(owner, refs) { return checkConnections(this, owner, refs); }
   async deploymentDraft(owner, raw, preloadedApplication = null) {
     if (raw?.instance?.id || raw?.instanceId) assertNotDeleting(this, owner, raw.instance?.id ?? raw.instanceId);
     if (raw?.action === 'recover') {

@@ -83,6 +83,8 @@ export class ConnectionVault extends Vault {
     return runSshJob(this, this.simulate.bind(this), () => ({}));
   }
   async runPush() { await this.alarm(); }
+  queueSnapshot() { return this.ctx.storage.sql.exec('SELECT * FROM deployment_queue').toArray(); }
+  expireQueue() { this.ctx.storage.sql.exec('UPDATE deployment_queue SET deadline=1'); }
   rawPush() { return ['ssh_hosts','ssh_tasks'].map(table => this.ctx.storage.sql.exec('SELECT * FROM '+table).toArray()); }
   deploymentIndex(owner) {
     if (this.env.TEST_DENY_FULL_TASK_INDEX === 'yes') throw new Error('unexpected full deployment index');

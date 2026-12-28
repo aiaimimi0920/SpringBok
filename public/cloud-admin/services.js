@@ -3,6 +3,7 @@ import { ensurePreflight,showPreflight } from './service-build.js';
 import { resourceLabels } from './resource-model.mjs';
 import { importFields, importWorkerOptions, importDraft, importReview } from './service-import.js';
 import { createServiceList } from './service-list.js';
+import { offerQueue, pendingSummary } from './service-queue.js';
 import { applicationSecretFields } from './service-secrets.js';
 import { applicationSourceFields } from './service-source.js';
 import { sshPanel } from './ssh.js';
@@ -61,6 +62,7 @@ function controls() {
   if(!preview && !importing && !deletingPreview && application?.ensurePreflight)$('service-submit').textContent='构建预检与计划';
   $('service-submit').classList.toggle('danger', deletingPreview || cleanupRepair); $('service-submit').classList.toggle('primary', !deletingPreview && !cleanupRepair);
   $('service-back').hidden = !preview || deletingPreview; $('service-back').disabled = busy || submitting;
+  if ($('service-enqueue')) $('service-enqueue').disabled = $('service-submit').disabled;
   $('service-edit').hidden = !!preview || application?.status !== 'ready'; $('service-review').hidden = !preview;
   for (const tab of $('service-tabs').children) tab.disabled = busy || submitting;
   sourceFields.sync({ hidden: importing || deletingPreview || !!preview || !session, disabled: busy || selectionBusy || submitting });
@@ -89,7 +91,7 @@ function invalidate() {
 }
 async function request(path, body, timeoutMs = 0) {
   const version = generation;
-  const readOnly = !body || ['/catalog', '/versions', '/application', '/service-state', '/state', '/reconcile', '/observe-plan'].some(s => path.endsWith(s)) ||
+  const readOnly = !body || ['/catalog', '/versions', '/application', '/service-state', '/state', '/reconcile', '/observe-plan', '/queue-list'].some(s => path.endsWith(s)) ||
     (path === '/api/admin/resources' && ['inventory', 'usage'].includes(body?.action));
   const deadline = timeoutMs || (readOnly ? 30000 : 0);
   const controller = readOnly || deadline ? new AbortController() : null;
@@ -597,26 +599,24 @@ async function prepare(event) {
   } catch (error) { if (currentDialog(version, pageVersion)) dialogNotice(error instanceof SyntaxError ? 'JSON 配置格式不正确' : error.message, 'error'); }
   finally { if (currentDialog(version, pageVersion)) { busy = false; controls(); if (preview) $('service-back').focus(); } }
 }
-async function submit() {
+async function submit(queue = false) {
   if (importing) { await submitImport(); return; }
   if (!preview?.executionEnabled || submitting) return;
   if (expiredPreview()) { controls(); dialogNotice(expiryMessage, 'error'); return; }
   const saved = preview, version = generation, instanceId = saved.plan.operation?.instanceId ?? saved.taskId;
   preview = null; submitting = true; controls(); dialogNotice('正在提交…');
-  const plan = saved.plan;
-  const summary = { id: instanceId, action: plan.operation?.action ?? 'deploy', previous: plan.operation?.previous ?? null,
-    application: { id: plan.application.manifest.id, name: plan.application.manifest.name, version: plan.application.manifest.version, repository: plan.application.repository, sourceSha: plan.application.sourceSha },
-    environment: plan.policy.environment, connections: plan.connections, resources: plan.resources, targets: [], accountId: connections.find(row => row.id === plan.connections.cloudflare.id)?.target, ...(plan.previewOf ? { previewOf: plan.previewOf } : {}) };
-  const undoPending = serviceList.submitting(instanceId, saved.taskId, summary);
+  const summary = pendingSummary(saved.plan, instanceId, connections);
+  const undoPending = !queue && serviceList.submitting(instanceId, saved.taskId, summary);
   try {
     const { executionEnabled: _, ...body } = saved;
-    const result = await request(api + 'submit', body); if (!current(version)) return;
-    serviceList.setState(instanceId, { ...result, instance: summary, canUpdate: false });
+    const result = await request(api + (queue ? 'queue' : 'submit'), queue ? { ...body, maxWaitSeconds: 900 } : body); if (!current(version)) return;
+    if (!queue) serviceList.setState(instanceId, { ...result, instance: summary, canUpdate: false });
     submitting = false; $('service-dialog').close(); notice(''); void refreshInstances();
   } catch (error) {
     if (current(version)) {
+      if (queue) { notice('排队未确认，请核对原任务 ' + saved.taskId, 'error'); $('service-dialog').close(); void refreshInstances(); return; }
       if (error.reservation === 'not-attempted') {
-        undoPending(); preview = saved;
+        undoPending(); preview = saved; offerQueue(saved, submit);
       } else serviceList.setState(instanceId, { instance: summary, taskId: saved.taskId, status: 'preparation-unconfirmed', canUpdate: false });
       const message = error.reservation ? error.message : null;
       dialogNotice(message ?? '提交未确认，请查看该实例状态；不要新建任务重试。', 'error');

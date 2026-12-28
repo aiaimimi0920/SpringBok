@@ -3,6 +3,7 @@ import { sbaEnabled, exactSba, deploymentPlanErrors } from './sba-control.mjs';
 import { signSession, sameProof } from './access.mjs';
 import { connectedEnabled, submitConnected, connectedState } from './connected-api.mjs';
 import { LaneConflict } from './deployment-admission.mjs';
+import { queueRequest } from './deployment-queue.mjs';
 import { serviceIndex, serviceState } from './service-api.mjs';
 import { serviceImportRequest } from './service-import-api.mjs';
 import { serviceDeletionRequest } from './service-deletion-api.mjs';
@@ -21,6 +22,7 @@ import { connectedStub } from './connected-store.mjs';
 import { requireSba } from './sba-control.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 export const deploymentActions = Object.freeze([
+  'queue', 'queue-list', 'queue-cancel',
   'plan', 'submit', 'state', 'reconcile', 'catalog', 'versions', 'application', 'service-state', 'verify', 'inspect', 'preflight','performance',
   'resume-plan', 'resume-submit', 'restart-plan', 'restart-submit', 'import-preview', 'import-submit',
   'delete-plan', 'delete-submit', 'delete-reconcile', 'retire-plan', 'retire-submit', 'observe-plan', 'observe-submit',
@@ -34,7 +36,10 @@ export async function adminDeploymentRequest(request,env,session,readBody){
     try{return reply({tasks:await vault.deploymentSummaries(session.actor),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'deployment-index-unavailable'},409);}
   }
   if(request.method==='GET'&&url.pathname==='/api/admin/deployments/services'){
-    try{return reply({services:await serviceIndex(vault,session.actor),executionEnabled:connectedEnabled(env)});}catch{return reply({error:'service-index-unavailable'},409);}
+    try{
+      const queue=session.apiKey||session.automation?[]:await vault.queueRows(session.actor);
+      return reply({services:await serviceIndex(vault,session.actor),executionEnabled:connectedEnabled(env),...(queue.length?{queue}:{})});
+    }catch{return reply({error:'service-index-unavailable'},409);}
   }
   if(request.method!=='POST'||!['cancel-unstarted',...deploymentActions].some(route=>url.pathname==='/api/admin/deployments/'+route))return reply({error:'unknown-route'},404);
   if(request.headers.get('origin')!==session.origin||!sameProof(request.headers.get('x-csrf-token'),await signSession(session,'csrf',null)))return reply({error:'refresh-session'},403);
@@ -47,6 +52,7 @@ export async function adminDeploymentRequest(request,env,session,readBody){
       return reply({taskId,...result,expiresAt,confirmation:await signSession(session,'deployment-confirm',[taskId,result.draft,result.plan.digest,expiresAt]),executionEnabled:connectedEnabled(env)});
     }
     if(url.pathname.endsWith('/cancel-unstarted'))return reply({error:'access-denied'},403);
+    if(url.pathname.includes('/deployments/queue'))return reply(await queueRequest(env,vault,session,url.pathname.split('/').at(-1),input));
     if(url.pathname.endsWith('/performance')){
       exactSba(input,[]);requireSba(connectedEnabled(env));
       return reply(await performanceReport(await vault.deploymentSummaries(session.actor,true),

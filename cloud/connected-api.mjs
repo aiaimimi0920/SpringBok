@@ -22,9 +22,12 @@ export const connectedEnabled=env=>env.ENABLE_CONNECTED_DEPLOYMENTS==='yes'&&!!e
 const vaultFor=(env,owner)=>env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${owner}`));
 import { reply } from './api-response.mjs';
 const verifyOidc=createSbaOidcVerifier();
-export async function submitConnected(env,session,input){
+export async function verifyConfirmation(env,session,input){
   requireSba(connectedEnabled(env));exactSba(input,['taskId','draft','plan','expiresAt','confirmation']);connectedTaskId(input.taskId);
   requireSba(Number.isSafeInteger(input.expiresAt)&&input.expiresAt>Date.now()&&input.expiresAt<=Date.now()+120000&&sameProof(input.confirmation,await signSession(session,'deployment-confirm',[input.taskId,input.draft,input.plan.digest,input.expiresAt])));
+}
+export async function submitConnected(env,session,input){
+  await verifyConfirmation(env,session,input);
   const vault=vaultFor(env,session.actor),existing=await vault.deploymentRecord(session.actor,input.taskId);
   if(existing){requireSba(existing.digest===input.plan.digest);return connectedState(env,session.actor,input.taskId);}
   const plan=await reviewSubmission(env,session,input,vault).catch(async error=>{
@@ -42,18 +45,22 @@ export async function submitConnected(env,session,input){
 async function reviewSubmission(env,session,input,vault){
   const plan=await vault.deploymentDraft(session.actor,input.draft);
   requireSba(['preview','rehearse','destroy-preview','repair','recover','supersede'].includes(input.draft.action)&&canonicalSba(plan)===canonicalSba(input.plan));
-  const accountId=plan.accounts?.runtime.accountId??plan.resources[Object.keys(plan.resources)[0]]?.accountId??(await vault.snapshot(session.actor)).connections.find(r=>r.id===plan.connections.cloudflare.id)?.target;
+  const accountIds=await reviewTargets(env,vault,session.actor,plan);
+  // Repair/recovery transfer the parent's occupied lane; supersession has its own seal.
+  if(!plan.supersedes&&!['repair','recover'].includes(plan.operation?.action))
+    await checkDeploymentLanes(env,session.actor,input.taskId,plan,accountIds);
+  return plan;
+}
+export async function reviewTargets(env,vault,owner,plan){
+  const accountId=plan.accounts?.runtime.accountId??plan.resources[Object.keys(plan.resources)[0]]?.accountId??(await vault.snapshot(owner)).connections.find(r=>r.id===plan.connections.cloudflare.id)?.target;
   requireSba(/^[a-f0-9]{32}$/.test(accountId));
   // 检查最终公开配置，而非只查资源声明；这是配置冲突保护，不是对应用代码的沙箱。
   const legacy=legacyIdentities(sbaPolicy(env).configuration),observed=deploymentIdentities(plan);
   requireSba(observed.length<=256);requirePlan(observed.every(value=>!legacy.includes(value)),'resource-identity-conflict');
-  // Repair/recovery transfer the parent's occupied lane; supersession has its own seal.
-  if(!plan.supersedes&&!['repair','recover'].includes(plan.operation?.action))
-    await checkDeploymentLanes(env,session.actor,input.taskId,plan,deploymentAccountIds(plan,accountId));
-  return plan;
+  return deploymentAccountIds(plan,accountId);
 }
-export async function executeReserved(env,owner,taskId,plan,reservation,recoveryId=null){
-  const vault=vaultFor(env,owner),accountId=reservation.accountId;
+export async function executeReserved(env,owner,taskId,plan,reservation,recoveryId=null,vault=vaultFor(env,owner)){
+  const accountId=reservation.accountId;
   const accountIds=reservation.accountIds??[accountId];
   try {
     await claimDeployment(env,owner,taskId,plan,accountIds);

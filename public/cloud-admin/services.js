@@ -1,4 +1,4 @@
-import { newerVersion, valueAt, serviceErrors } from './service-model.mjs';
+import { newerVersion, valueAt, serviceRequestError } from './service-model.mjs';
 import { ensurePreflight,showPreflight } from './service-build.js';
 import { resourceLabels } from './resource-model.mjs';
 import { importFields, importWorkerOptions, importDraft, importReview } from './service-import.js';
@@ -111,7 +111,7 @@ async function request(path, body, timeoutMs = 0) {
   }
   if (!response.ok) {
     const result = await response.json().catch(() => null);
-    throw new Error(serviceErrors.get(result?.error) ?? (path.endsWith('/plan') ? '计划校验失败：检查版本兼容性、连接、资源与公开配置' : '读取或操作未确认，请检查连接权限与平台状态'));
+    throw serviceRequestError(response.status, path, body?.taskId, result);
   }
   return await response.json();
   } finally { if (timer) clearTimeout(timer); if (controller) activeControllers.delete(controller); }
@@ -607,19 +607,23 @@ async function submit() {
   const summary = { id: instanceId, action: plan.operation?.action ?? 'deploy', previous: plan.operation?.previous ?? null,
     application: { id: plan.application.manifest.id, name: plan.application.manifest.name, version: plan.application.manifest.version, repository: plan.application.repository, sourceSha: plan.application.sourceSha },
     environment: plan.policy.environment, connections: plan.connections, resources: plan.resources, targets: [], accountId: connections.find(row => row.id === plan.connections.cloudflare.id)?.target, ...(plan.previewOf ? { previewOf: plan.previewOf } : {}) };
-  serviceList.submitting(instanceId, saved.taskId, summary);
+  const undoPending = serviceList.submitting(instanceId, saved.taskId, summary);
   try {
     const { executionEnabled: _, ...body } = saved;
     const result = await request(api + 'submit', body); if (!current(version)) return;
     serviceList.setState(instanceId, { ...result, instance: summary, canUpdate: false });
     submitting = false; $('service-dialog').close(); notice(''); void refreshInstances();
-  } catch {
+  } catch (error) {
     if (current(version)) {
-      serviceList.setState(instanceId, { instance: summary, taskId: saved.taskId, status: 'preparation-unconfirmed', canUpdate: false });
-      dialogNotice('提交未确认，请查看该实例状态；不要新建任务重试。', 'error'); notice('任务 ' + saved.taskId + ' 提交未确认', 'error');
+      if (error.reservation === 'not-attempted') {
+        undoPending(); preview = saved;
+      } else serviceList.setState(instanceId, { instance: summary, taskId: saved.taskId, status: 'preparation-unconfirmed', canUpdate: false });
+      const message = error.reservation ? error.message : null;
+      dialogNotice(message ?? '提交未确认，请查看该实例状态；不要新建任务重试。', 'error');
+      notice(message ?? '任务 ' + saved.taskId + ' 提交未确认', 'error');
       void refreshInstances();
     }
-  } finally { if (current(version)) { submitting = false; application = null; serviceList.render(); controls(); } }
+  } finally { if (current(version)) { submitting = false; if (!preview) application = null; serviceList.render(); controls(); } }
 }
 async function submitImport() {
   if (!preview || submitting) return;

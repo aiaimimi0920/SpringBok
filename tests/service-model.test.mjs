@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText } from '../public/cloud-admin/service-model.mjs';
+import { boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText, serviceRequestError } from '../public/cloud-admin/service-model.mjs';
+test('only a matching, bounded lane conflict can restore an unsubmitted ticket', () => {
+  const taskId = 'dc-' + '1'.repeat(32), blocker = 'dc-' + '2'.repeat(32);
+  const body = { error: 'account-lane-busy', taskId, reservation: 'not-attempted', blockingTaskIds: [blocker] };
+  const parse = (data, route = 'submit', status = 409) => serviceRequestError(status, '/api/admin/deployments/' + route, taskId, data);
+  assert.equal(parse(body).reservation, 'not-attempted');
+  assert.match(parse({ ...body, reservation: 'recorded' }, 'resume-plan').message, /已登记/);
+  for (const invalid of [{ error: body.error }, { ...body, taskId: blocker }, { ...body, reservation: 'other' },
+    ...[[taskId], [blocker, blocker], ['unsafe'], null, [1, 2, 3, 4, 5].map(n => 'dc-' + String(n + 2).repeat(32))].map(blockingTaskIds => ({ ...body, blockingTaskIds }))]) {
+    assert.equal(parse(invalid).reservation, undefined);
+    assert.doesNotMatch(parse(invalid).message, /未登记|unsafe/);
+  }
+  for (const route of ['resume-plan', 'resume-submit', 'state']) assert.equal(parse(body, route).reservation, undefined);
+  assert.equal(parse(body, 'submit', 503).reservation, undefined);
+});
 test('service usage projects only bound unique resources, not account totals or allowances; missing remains unknown', () => {
   const instance = { connections: { cloudflare: { id: 'connection' } }, resources: { a: { kind: 'd1', name: 'db', remoteId: 'db' }, b: { kind: 'd1', name: 'db', remoteId: 'db' } }, targets: [{ kind: 'worker', value: 'worker' }] };
   assert.equal(boundResources(instance).length, 2);

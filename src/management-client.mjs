@@ -1,5 +1,6 @@
 import { isUuid } from '../cloud/catalog-contract.mjs';
 import { joinChallengeDigest } from '../cloud/enrollment-contract.mjs';
+import { deploymentConflict } from '../public/cloud-admin/deployment-conflict.mjs';
 
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const httpsOrigin = value => typeof value === 'string' && value.startsWith('https://') && new URL(value).origin === value;
@@ -24,7 +25,7 @@ export async function openManagementClient({ origin, apiKey, ownerId }, { fetchI
       const error = new Error(`management request failed: HTTP ${response.status}`);
       error.status = response.status;
       error.code = result?.error;
-      throw error;
+      throw Object.assign(error, deploymentConflict(response.status, path, body?.taskId, result));
     }
     return result;
   }

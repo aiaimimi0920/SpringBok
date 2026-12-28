@@ -318,8 +318,15 @@ export function createServiceList(page) {
       instances.clear(); states.clear(); usage.clear(); historyRecords.clear(); usagePending.clear(); deletionChecks.clear();
     },
     submitting(id, taskId, summary) {
-      instances.set(id, { id, taskId, createdAt: Date.now(), summary });
-      states.set(id, { instance: summary, status: 'submitting', canUpdate: false }); renderInstances();
+      const previous = instances.get(id), state = states.get(id);
+      const entry = { id, taskId, createdAt: Date.now(), summary };
+      const pending = { instance: summary, status: 'submitting', canUpdate: false };
+      instances.set(id, entry); states.set(id, pending); renderInstances();
+      return () => {
+        // A concurrent refresh may already have replaced either optimistic value.
+        if (instances.get(id) === entry) previous ? instances.set(id, previous) : instances.delete(id);
+        if (states.get(id) === pending) state ? states.set(id, state) : states.delete(id);
+      };
     },
     setState(id, state) { states.set(id, state); },
   };

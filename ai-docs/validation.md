@@ -71,8 +71,12 @@ GitHub run、源码传输和许可阶段；源码上游仅补充 HTTP 状态与 
 
 先保存原 `taskId`，用 `state` 查任务，用 `service-state` 查实例。根据服务端返回的状态选择下一步，不要换 ID 再提交。
 
+`409 account-lane-busy` 不等于未登记。只采信与原 `taskId` 匹配的诊断。管理站和[管理 API](management-api.md) 可按 `blockingTaskIds` 核对同一所有者的占用任务，不要靠新建任务试探或手动解锁。
+
 | 看到的状态 | 可以做什么 | 不能据此推断什么 |
 | --- | --- | --- |
+| `reservation: not-attempted` | 本次请求在登记前停止。确认没有其他未决提交、占用已解除、计划仍有效后，可手动确认同一份计划 | 不是取消证明，不能排除并发请求已经登记 |
+| `reservation: recorded` 或没有可核对的诊断 | 前者查已登记的原任务，后者先核对是否已登记，再查实例头及可用操作 | 不能假定无副作用、没有占锁或可以直接重发 |
 | `preparation-unconfirmed` 且 `canResume` | 管理站或管理 API 可申请 `resume-plan`，核对后再 `resume-submit` | 尚未初始化不等于账号空闲，也不保证可以继续创建资源 |
 | `preparation-unconfirmed` 且 `canSupersede` | 如需跳过未启动的升级，申请[替换计划](management-api.md)，核对成功基线和新提交 | 不是取消任意任务的权限。若已出现 `superseding: true`，先查实例头；仍是原任务时可重新核对替换计划，不能恢复旧版本 |
 | `superseded` | 按 `supersededBy` 查询后续任务及回执 | 旧任务没有执行，也不证明后续任务已成功 |

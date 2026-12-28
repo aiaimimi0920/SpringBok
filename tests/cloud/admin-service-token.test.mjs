@@ -135,6 +135,16 @@ test('bounded connected delegation defaults closed and grants no catalogue, lega
   for (const route of ['plan', 'submit', 'state', 'reconcile', 'verify']) assert.equal((await call(route, {})).status, 403);
 });
 
+test('scoped deployment conflict never discloses a different service of the same owner', async t => {
+  const x = await scopedFixture(t), { executionEnabled, ...ticket } = (await x.plan()).json();
+  const account = 'a'.repeat(32), locks = await object(x.f, 'DEPLOYMENT_LOCKS', 'deployment-account/v1/' + account);
+  await locks.claim(x.a.ownerActor, 'dc-' + '7'.repeat(32), account, 'other/repo/env', [], 'a'.repeat(64));
+  const blocked = await x.call('submit', ticket);
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(blocked.json(), { error: 'account-lane-busy', taskId: ticket.taskId, reservation: 'not-attempted', blockingTaskIds: [] });
+  assert.equal(x.state.dispatches, 1);
+});
+
 test('fixed-source connected update and verify preserve one-time dispatch, owner, data and exact parent lineage', async t => {
   const x = await scopedFixture(t), { f, state, call, plan, first, a, machine, receipt, token, machineSession } = x;
   const response = await plan(); assert.equal(response.status, 200, response.text);

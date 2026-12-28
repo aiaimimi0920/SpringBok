@@ -112,3 +112,10 @@ export function deploymentTargets(declaration,configuration){const targets=decla
   const accountId=target.kind==='github-actions'?githubScope(deploymentValue(configuration,declaration.github.repositoryPath)):declaration.schemaVersion===2?deploymentValue(configuration,declaration.accounts.find(a=>a.key===target.account).path):null;
   return {kind:target.kind,value,...(accountId?{accountId}:{})};
 });requireValue(new Set(targets.map(row=>`${row.accountId}/${row.kind}/${row.value}`)).size===targets.length);return targets;}
+
+// Account bindings and target-only domains (e.g. GitHub) must be checked and claimed together.
+export function deploymentAccountIds(plan, primary) {
+  if (!plan.accounts) return [primary];
+  const targets = deploymentTargets(plan.application.declaration, plan.configuration);
+  return [...new Set([...Object.values(plan.accounts), ...targets].map(row => row.accountId))].sort();
+}

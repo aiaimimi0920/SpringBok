@@ -6,7 +6,7 @@ import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs
 import { verifyConnection } from './connections-provider.mjs';
 import { resourceInput, discoverResources } from './resources.mjs';
 import { resourceCapacity } from './resource-capacity.mjs';
-import { deploymentInput, deploymentConfiguration, connectionReference, deploymentTargets } from './deployment-contract.mjs';
+import { deploymentInput, deploymentConfiguration, connectionReference, deploymentAccountIds } from './deployment-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan, sbaRequest } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
 import { serviceSummary, serviceEntries, serviceId, updateOperation } from './service-instance.mjs';
@@ -246,7 +246,7 @@ export class ConnectionVault extends DurableObject {
       for(const ref of Object.values(plan.connections))this.activeConnection(ref.id,ref.revision);
       for(const row of Object.values(plan.resources)){if(plan.accounts&&row.provision)continue;const current=sql.exec('SELECT metadata FROM resources WHERE id=?',row.id).toArray()[0];requireSba(current&&JSON.parse(current.metadata).revision===row.revision);requirePlan(continuesInstance(plan)||Date.now()-row.checkedAt<=300000,'resource-listing-expired');}
       if(plan.credentials)record.credentials=plan.credentials;
-      if(plan.accounts)record.accountIds=[...new Set([...Object.values(plan.accounts).map(a=>a.accountId),...deploymentTargets(plan.application.declaration,plan.configuration).map(t=>t.accountId)])].sort();
+      if(plan.accounts)record.accountIds=deploymentAccountIds(plan,record.accountId);
       reserveBootstrap(this,owner,taskId,plan);
       reserveApplicationSecrets(this,owner,taskId,plan);
       if(plan.applicationSecrets)record.applicationSecrets=plan.applicationSecrets;

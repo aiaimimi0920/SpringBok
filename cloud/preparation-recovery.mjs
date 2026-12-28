@@ -9,7 +9,7 @@ import { serviceEntries } from './service-instance.mjs';
 import { resolveDeploymentDomains } from './deployment-domains.mjs';
 import { setDeploymentValue } from './deployment-contract.mjs';
 import { migrationEdges } from './domain-migration.mjs';
-import { parallelScope } from './deployment-lanes.mjs';
+import { checkDeploymentLanes } from './deployment-admission.mjs';
 
 export function recoverableFirstPreparation(record) {
   const preparation = record?.preparation, plan = preparation?.intent;
@@ -156,9 +156,7 @@ export async function preparationRecoveryRequest(env, vault, session, action, in
   const legacy = legacyIdentities(sbaPolicy(env).configuration);
   requireSba(deploymentIdentities(plan).every(value => !legacy.includes(value)));
   const accountIds = record.accountIds ?? [record.accountId];
-  const scope = accountIds.length === 1 ? parallelScope(plan) : null;
-  const checkAvailability = () => Promise.all(accountIds.map(id =>
-    accountStub(env, id).assertUnclaimedAndLaneFree(input.taskId, session.actor, scope)));
+  const checkAvailability = () => checkDeploymentLanes(env, session.actor, input.taskId, plan, accountIds, true);
   if (action === 'resume-plan') {
     await checkAvailability();
     const expiresAt = Date.now() + 120000;
@@ -168,6 +166,7 @@ export async function preparationRecoveryRequest(env, vault, session, action, in
   requireSba(input.digest === record.digest && Number.isSafeInteger(input.expiresAt) && input.expiresAt > Date.now() && input.expiresAt <= Date.now() + 120000 &&
     sameProof(input.confirmation, await signSession(session, 'preparation-confirm', [input.taskId, input.digest, input.expiresAt])));
   await checkAvailability();
+  requireSba(input.expiresAt > Date.now());
   const recoveryId = crypto.randomUUID();
   const reserved = await vault.beginPreparationRecovery(session.actor, input.taskId, input.digest, recoveryId);
   return executeReserved(env, session.actor, input.taskId, plan, reserved, recoveryId);

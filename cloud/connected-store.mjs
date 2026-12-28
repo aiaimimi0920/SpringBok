@@ -8,7 +8,7 @@ import { importedId } from './service-import.mjs';
 import { cancellationRecord } from './deployment-cancellation.mjs';
 import { deploymentScope } from './deployment-suite.mjs';
 import { migratedClaimKeys } from './domain-migration.mjs';
-import { activeTask, availableLane, releaseLane, takeLane } from './deployment-lanes.mjs';
+import { activeTask, availableLane, laneStatus, releaseLane, takeLane } from './deployment-lanes.mjs';
 import { repairPreviewContext, repairPreviewBaseline } from '../src/sba/repair.mjs';
 import { repairCleanupContext, cleanupRepairable, repairedCleanup } from '../src/sba/cleanup-repair.mjs';
 import { partialCleanupRepairable, repairCleanupProgress } from '../src/sba/cleanup-progress.mjs';
@@ -433,13 +433,15 @@ export class DeploymentLocks extends DurableObject {
       return {bound:true};
     });
   }
-  assertUnclaimedAndLaneFree(taskId,owner=null,scope=null){
-    connectedTaskId(taskId);
-    const sql=this.ctx.storage.sql;
-    if(!sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deployment_claims','deployment_lane')").toArray().length)return {available:true};
-    requireSba(!sql.exec('SELECT 1 FROM deployment_claims WHERE task=?',taskId).toArray().length);
-    availableLane(sql,owner,scope);
-    return {available:true};
+  inspectLane(owner, scope, unclaimedTaskId = null) {
+    ownerId(owner); requireSba(scope === null || (typeof scope === 'string' && scope.length <= 300));
+    if (unclaimedTaskId !== null) connectedTaskId(unclaimedTaskId);
+    const sql = this.ctx.storage.sql;
+    const tables = sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deployment_claims','deployment_keys','deployment_lane','deployment_active')").toArray();
+    if (!tables.length) return { available: true };
+    requireSba(tables.filter(row => row.name !== 'deployment_active').length === 3);
+    if (unclaimedTaskId !== null) requireSba(!sql.exec('SELECT 1 FROM deployment_claims WHERE task=?', unclaimedTaskId).toArray().length);
+    return laneStatus(sql, owner, scope);
   }
   release(taskId){connectedTaskId(taskId);this.ctx.storage.transactionSync(()=>releaseLane(this.ctx.storage.sql,taskId));}
 }

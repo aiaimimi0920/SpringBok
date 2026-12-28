@@ -108,7 +108,7 @@ test('Linux single-account reserved preparation recovery refuses pin drift and r
     f.state.manifestOverride.secrets = ['CLOUDFLARE_API_TOKEN'];
     const ns = await f.f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS'), account = 'a'.repeat(32);
     const lock = ns.get(ns.idFromName('deployment-account/v1/' + account)), blocker = 'dc-' + randomUUID().replaceAll('-', '');
-    await lock.claim(f.auth.ownerId, blocker, account, 'other/repo/testing', [], 'd'.repeat(64));
+    await lock.competeAfterInspection(f.auth.ownerId, blocker, account, 'other/repo/testing', [], 'd'.repeat(64));
     const plan = await f.preview(); assert.equal((await f.submit(plan)).status, 409); assert.equal(f.state.created.length, 0);
     await lock.release(blocker);
     f.f.bindings.SBA_CONNECTED_LINUX_EXECUTOR = JSON.stringify({ workflowId: 100, executorSha: '9'.repeat(40) });

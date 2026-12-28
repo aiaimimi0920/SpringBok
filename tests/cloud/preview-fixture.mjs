@@ -43,9 +43,9 @@ export async function blockedUpdate(f) {
   const account = 'a'.repeat(32), blocker = 'dc-' + randomUUID().replaceAll('-', '');
   const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
   const owner = (await f.f.call('/api/admin/state', { token: f.session.token })).json().ownerId;
-  await locks.claim(owner, blocker, account, 'other/repo/concurrent', [], 'd'.repeat(64));
+  await locks.competeAfterInspection(owner, blocker, account, 'other/repo/concurrent', [], 'd'.repeat(64));
   const update = (await f.service('plan', { ...f.input, sourceSha: updatedSha, instance: { id: instanceId, previousTaskId: instanceId } })).json();
-  assert.equal((await f.submit(update)).json().error, 'account-lane-busy');
+  assert.deepEqual((await f.submit(update)).json(), { error: 'account-lane-busy', reservation: 'recorded', taskId: update.taskId, blockingTaskIds: [] });
   await locks.release(blocker);
   const draft = { action: 'supersede', instanceId, previousTaskId: update.taskId, sourceSha: '9'.repeat(40) };
   return { update, draft, state };

@@ -224,13 +224,19 @@ test('automatic create persists generated IDs, dispatches once, grants exact acc
     assert.equal(state.dispatches,1);
   }finally{await f.close();}
 });
-test('a second-account lock conflict prevents every resource write, including after restart',async()=>{
-  const {f,state,preview,submit}=await automaticFixture(true);
+test('a busy second account leaves no head or partial first claim, including after restart',async()=>{
+  const {f,state,preview,submit,api}=await automaticFixture(true);
   try{
     const ns=await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS'),lock=ns.get(ns.idFromName('deployment-account/v1/'+accountB));
     await lock.claim('1'.repeat(64),'dc-'+randomUUID().replaceAll('-',''),accountB,'different/repo/env',[],'d'.repeat(64));
-    const plan=await preview();assert.equal((await submit(plan)).status,409);assert.equal(state.creates.length,0);assert.equal(state.dispatches,0);
-    await f.restart();assert.equal((await submit(plan)).status,200);assert.equal(state.creates.length,0);assert.equal(state.dispatches,0);
+    const plan=await preview(),blocked=await submit(plan);
+    assert.equal(blocked.status,409);
+    assert.deepEqual(blocked.json(),{error:'account-lane-busy',reservation:'not-attempted',taskId:plan.taskId,blockingTaskIds:[]});
+    const first=ns.get(ns.idFromName('deployment-account/v1/'+accountA)),other='dc-'+randomUUID().replaceAll('-','');
+    await first.claim('1'.repeat(64),other,accountA,'other/repo/env',[],'d'.repeat(64));await first.release(other);
+    await f.restart();assert.equal((await submit(plan)).status,409);
+    assert.equal((await api('state',{taskId:plan.taskId})).status,409);
+    assert.equal(state.creates.length,0);assert.equal(state.dispatches,0);
   }finally{await f.close();}
 });
 test('resource-only subdomain templates and R2 creation use verified provider facts',async()=>{

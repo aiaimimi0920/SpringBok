@@ -6,11 +6,13 @@ import { retireService } from './service-retirement.js';
 import { observeService } from './service-observation.js';
 import { inspectRecovery } from './service-recovery.js';
 import { performancePanel } from './service-performance.js';
+import { queuePanel } from './service-queue.js';
 
 export function createServiceList(page) {
   const { $, element, api, pool, request, notice, openDialog, openDeletePreview, openDeleteService } = page;
   const current = version => version === page.generation;
   const clearPerformance=performancePanel(page);
+  const queue = queuePanel(page, refreshInstances);
   let instances = new Map(), states = new Map();
   const usage = new Map(), historyRecords = new Map(), usagePending = new Set(), deletionChecks = new Set();
   const expanded = new Set(), statistics = new Set();
@@ -287,8 +289,15 @@ export function createServiceList(page) {
     if (listBusy) { if (!activeOnly) pendingFullRefresh = true; return; }
     const version = page.generation; listBusy = true;
     try {
+      if (activeOnly && queue.active()) {
+        try {
+          const result = await request(api + 'queue-list', {}); if (!current(version)) return;
+          if (queue.show(result.queue)) activeOnly = false;
+        } catch (error) { if (!current(version)) return; notice(error.message, 'error'); }
+      }
       if (!activeOnly) {
         const result = await request(api + 'services'); if (!current(version)) return;
+        queue.show(result.queue ?? []);
         instances = new Map(result.services.map(entry => [entry.id, entry]));
         states = new Map([...states].filter(([id]) => instances.has(id)));
       }
@@ -305,7 +314,7 @@ export function createServiceList(page) {
       if (current(version)) {
         listBusy = false; clearTimeout(pollTimer);
         if (pendingFullRefresh) { pendingFullRefresh = false; void refreshInstances(false); }
-        else if (!document.hidden && !refreshAfterDialog && [...states.values()].some(activeInstance)) {
+        else if (!document.hidden && !refreshAfterDialog && (queue.active() || [...states.values()].some(activeInstance))) {
           pollTimer = setTimeout(() => { if (!document.hidden && !refreshAfterDialog) void refreshInstances(true); }, 5000);
         }
       }
@@ -325,7 +334,7 @@ export function createServiceList(page) {
     refresh: refreshInstances,
     render: renderInstances,
     reset() {
-      clearPerformance();
+      clearPerformance(); queue.reset();
       clearTimeout(pollTimer); listBusy = pendingFullRefresh = refreshAfterDialog = false;
       instances.clear(); states.clear(); usage.clear(); historyRecords.clear(); usagePending.clear(); deletionChecks.clear();
     },

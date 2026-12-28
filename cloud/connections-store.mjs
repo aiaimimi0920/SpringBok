@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { sshAction, runSshJob } from './ssh-store.mjs';
+import { enqueue, queueRows, cancelQueue, consumeQueue, runQueue } from './deployment-queue.mjs';
 import { beginPreparationRecovery, inspectPreparationRecovery } from './preparation-recovery.mjs';
 import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './connections-contract.mjs';
 import { connectionDigest, sealToken, openToken } from './connections-crypto.mjs';
@@ -44,7 +45,13 @@ function instanceRecords(sql, instanceId, headOnly = false) {
 
 export class ConnectionVault extends DurableObject {
   ssh(owner, operation, input) { return sshAction(this, owner, operation, input); }
-  alarm() { return runSshJob(this); }
+  async alarm() {
+    const ssh = this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_tasks'").toArray().length;
+    await Promise.all([runQueue(this), ssh && runSshJob(this)]);
+  }
+  enqueue(owner, intent) { return enqueue(this, owner, intent); }
+  queueRows(owner) { return queueRows(this, owner); }
+  cancelQueue(owner, taskId) { return cancelQueue(this, owner, taskId); }
   observationPlan(owner, input) { return observationPlan(this, owner, input); }
   recordObservation(owner, input) { return recordObservation(this, owner, input); }
   retirementIndex(owner) { return retirementIndex(this, owner); }
@@ -228,7 +235,7 @@ export class ConnectionVault extends DurableObject {
     else requireSba(tables.length===2&&sql.exec('SELECT version FROM connection_deployment_meta').toArray().length===1);
   }
   resourceCapacity() { return resourceCapacity(this.ctx.storage.sql); }
-  async reserveDeployment(owner,taskId,plan){
+  async reserveDeployment(owner,taskId,plan,queued=false){
     if(plan.supersedes && !this.deploymentRecord(owner,taskId))await checkSupersession(this,owner,plan,true);
     connectedTaskId(taskId);return this.ctx.storage.transactionSync(()=>{
       this.deploymentGuard(owner);const sql=this.ctx.storage.sql,prior=sql.exec('SELECT record FROM connection_deployments WHERE task=?',taskId).toArray()[0];
@@ -241,6 +248,7 @@ export class ConnectionVault extends DurableObject {
       // 声明路径可能嵌套；账号身份以已核验的 Cloudflare 连接为准。
       const cloudflare=this.row(plan.connections.cloudflare.id);requireSba(cloudflare);record.accountId=JSON.parse(cloudflare.metadata).target;
       if(prior){const old=JSON.parse(prior.record);requireSba(old.digest===record.digest);return {...old,alreadyReserved:true};}
+      consumeQueue(sql,taskId,plan.digest,queued);
       if(plan.supersedes)finishSupersession(this,owner,plan,record);
       else if(plan.operation){const source=plan.operation.action==='preview'?plan.operation.context.source:{instanceId:plan.operation.instanceId,taskId:plan.operation.previousTaskId};assertNotDeleting(this,owner,source.instanceId);requireSba(instanceRecords(sql,source.instanceId,true)[0]?.taskId===source.taskId);}
       for(const ref of Object.values(plan.connections))this.activeConnection(ref.id,ref.revision);

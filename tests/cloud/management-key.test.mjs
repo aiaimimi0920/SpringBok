@@ -176,6 +176,7 @@ test('management route inventory reaches the exact UI handlers, including all si
   const { getSession, call, f, session, state } = await fixture(t, serviceFixture);
   const { routes } = await getSession();
   const deployments = ['catalog','versions','application','service-state','verify','state','reconcile','plan','submit',
+    'queue','queue-list','queue-cancel',
     'resume-plan','resume-submit','restart-plan','restart-submit','import-preview','import-submit',
     'inspect','preflight','performance','observe-plan','observe-submit','retire-plan','retire-submit','delete-plan','delete-submit','delete-reconcile'];
   const posts = ['/connections','/resources','/servers','/services','/enrollments','/enrollments/reconcile',

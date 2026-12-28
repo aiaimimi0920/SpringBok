@@ -78,8 +78,16 @@ if (services.length) {
 若收到与请求匹配的完整诊断，还可读 `taskId`、`reservation`（本次未尝试登记 `not-attempted` 或已登记 `recorded`）和 `blockingTaskIds`。
 阻塞列表是检查当时同一 owner 的部署任务 ID，去重后最多 4 个；可逐项用 `/deployments/state` 核对。其他 owner、删除操作或登记后才发生的抢占可能没有可列出的 ID，空数组不代表通道空闲。恢复针对已登记任务，不返回 `not-attempted`。
 
+### 限时排队与部署操作
+
+管理站在普通首装或升级遇到 `not-attempted` 时可选排队。管理 API 也可在确认票有效期内显式调用 `POST /deployments/queue`，传 submit 的五个字段加 `maxWaitSeconds: 900`。这是单独授权后台在 15 分钟内自动登记该精确计划，不延长原 submit 票；管理授权更早到期则以其为准。关闭页面不取消。受限部署 key、自动化、修复与恢复不支持。
+
+`POST /deployments/queue-list` 传 `{}` 返回 `queue`，含 `taskId, repository, version, environment, queuedAt, deadline, status`。同一所有者最多 8 个等待项；账户重叠按入队顺序，独立账户可先行。等待不占通道或实例，其他即时提交仍可能抢先。仅保存加密的复核输入（上限 16000 字节）与索引，不保存确认票。轮到时重新核对授权配置、连接、资源时效和计划摘要。`waiting` 可用 `POST /deployments/queue-cancel` 传 `{taskId}` 取消；`expired` 或 `review` 代表未登记、需重新预览，同一接口可标已阅。取消不恢复旧票。队列操作响应丢失时先查队列和原任务，不能另建任务重发。登记与出队同时生效；此后以原任务状态为准，不自动重派，也不能再取消排队。
+
 | 路径 | 输入和确认 |
 | --- | --- |
+| /deployments/queue | 普通部署确认字段与 `maxWaitSeconds: 900`，明确允许后台自动登记 |
+| /deployments/queue-list、/deployments/queue-cancel | 分别传 `{}`、`{taskId}`，仅管理端 |
 | /deployments/plan | 隔离预升级 `{action:'rehearse', instanceId, previousTaskId, sourceSha, environment}`；清理预览 `{action:'destroy-preview', instanceId, previousTaskId}`；修复 `{action:'repair', instanceId, previousTaskId, sourceSha, repairId}` |
 | /deployments/plan | 替换未启动的升级 `{action:'supersede', instanceId, previousTaskId, sourceSha}`。`previousTaskId` 是要跳过的当前任务，`sourceSha` 是最终版本的 40 位小写提交 SHA。仅限管理授权。 |
 | /deployments/submit | 仅回传 `taskId, draft, plan, expiresAt, confirmation`，不传 executionEnabled |

@@ -73,6 +73,10 @@
 }
 #service-performance { margin-block: 10px; font-size: 13px; overflow-wrap: anywhere; }
 #service-performance summary { padding: 8px 0; }
+#service-queue { margin-block: 16px; overflow-wrap: anywhere; }
+#service-queue article { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--neuro-line); }
+#service-queue small { display: block; color: var(--neuro-text-muted); }
+#service-queue button { flex-shrink: 0; }
 #service-performance article { padding: 12px 0; border-top: 1px solid var(--neuro-line); }
 #service-performance .measurements { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); gap: 12px; }
 #service-performance dt { color: var(--neuro-text-muted); }

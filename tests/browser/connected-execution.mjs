@@ -22,6 +22,14 @@ try {
   assert.equal(await page.locator('#service-review').isVisible(), true);
   assert.equal(await page.locator('#service-dialog').evaluate(el => el.scrollWidth <= el.clientWidth), true);
   assert.equal(submitRequests().length, 1); assert.equal(state.dispatches, 0);
+  await page.locator('#service-enqueue').click();
+  await page.locator('#service-queue').filter({ hasText: '排队中' }).waitFor();
+  await ready(page); await page.getByRole('button', { name: '取消排队' }).click();
+  await page.locator('#service-queue').waitFor({ state: 'hidden' });
+  assert.equal(state.dispatches, 0); assert.equal(await page.locator('#service-list > li').count(), 0);
+  await configureService(page, input, resource); await reviewService(page);
+  await page.locator('#service-submit').click(); await page.locator('#service-dialog-notice').filter({ hasText: blocker }).waitFor();
+  await page.waitForLoadState('networkidle');
   await locks.release(blocker); await page.setViewportSize({ width: 1440, height: 1000 });
   const listReads = () => requests.filter(row => row.path === '/api/admin/deployments/services').length;
   const beforeSubmit = listReads();
@@ -29,8 +37,8 @@ try {
   assert.equal(listReads(), beforeSubmit);
   await page.locator('#service-submit').evaluate(button => { button.click(); button.click(); });
   await page.waitForFunction(() => !document.getElementById('service-dialog').open); assert.equal(state.dispatches, 1);
-  assert.equal(submitRequests().length, 2);
-  assert.deepEqual(submitRequests()[0].body, submitRequests()[1].body, 'manual confirmation reuses the exact ticket');
+  assert.equal(submitRequests().length, 3);
+  assert.deepEqual(submitRequests()[1].body, submitRequests()[2].body, 'manual confirmation reuses the exact ticket');
   await page.waitForLoadState('networkidle');
   assert.equal(listReads(), beforeSubmit + 1, 'submit refreshes the list once even when returning to an open confirmation');
   await ready(page); await page.getByText('等待执行', { exact: true }).waitFor();

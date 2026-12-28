@@ -75,6 +75,7 @@ test('lost DELETE response persists partial progress and never replays after dup
     assert.equal((await s.service('delete-submit', review)).json().status, 'delete-unknown'); assert.equal(s.live.deletes.length, 2);
     const state = (await s.service('service-state', { instanceId: s.initial.taskId, reconcile: true })).json(); assert.equal(state.canUpdate, false); assert.equal(state.canDelete, false);
     assert.equal(state.canVerify, false); assert.equal(state.canReconcileDeletion, true);
+    assert.deepEqual(state.lane, { status: 'held', taskIds: [review.operationId] });
     assert.equal((await s.service('delete-plan', s.body)).status, 409);
   } finally { await s.f.close(); }
 });

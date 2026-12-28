@@ -100,6 +100,8 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 前者不排除另一个同票请求已经登记，后者不证明是否已占用部分账户。部署 key 不返回其他任务的
 ID（`blockingTaskIds` 为空数组）。缺少诊断、超时或之前有请求未确认时，仍按[原任务排错](validation.md)，不要自动重发。
 
+`service-state` 的可选 `lane.status` 和 `lane.taskIds` 仅报告所查实例本身的通道占用，见[管理参考](management-api.md)。`not-held` 不是账户可用性证明，`unknown` 不可按未占用处理。此字段不增加操作权限。
+
 ## 计划、确认与执行
 
 1. 读取连接、资源和应用，固定 40 位小写十六进制 `sourceSha`。目录读取不等于部署授权。

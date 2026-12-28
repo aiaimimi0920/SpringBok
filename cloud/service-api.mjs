@@ -1,5 +1,5 @@
 import { connectedEnabled, connectedStateBundle } from './connected-api.mjs';
-import { connectedStub, connectedTaskId } from './connected-store.mjs';
+import { accountStub, connectedStub, connectedTaskId } from './connected-store.mjs';
 import { serviceId, serviceSummary } from './service-instance.mjs';
 import { exactSba, requireSba } from './sba-control.mjs';
 import { importedId } from './service-import.mjs';
@@ -15,11 +15,25 @@ import { repairedCleanup } from '../src/sba/cleanup-repair.mjs';
 import { retirementSupported } from './service-retirement.mjs';
 import { observationEligible } from './service-observation.mjs';
 
+// This is instance ownership, not account availability. Never infer it from a recovery flag.
+async function instanceLane(env, owner, instanceId, latest, deletion = null) {
+  try {
+    const accounts = new Set(deletion ? deletion.resources.map(row => row.accountId) : latest.accountIds ?? [latest.accountId]);
+    requireSba(accounts.size > 0);
+    const held = await Promise.all([...accounts].map(id => accountStub(env, id).instanceHolders(owner, instanceId, deletion?.operationId ?? null)));
+    const taskIds = [...new Set(held.flat())];
+    return { status: taskIds.length ? 'held' : 'not-held', taskIds };
+  } catch { return { status: 'unknown', taskIds: [] }; }
+}
+
 async function deletionState(env, vault, owner, state, lookup = null) {
   const retirement = lookup ? lookup.retirement : await vault.retirementRecord(owner, state.instance.id);
   if (retirement) return { ...state, retirement, status: 'retired', canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canVerify: false, canRestart: false, canResume: false, canRetire: false, canObserve: false };
   const deletion = lookup ? lookup.deletion : await vault.deletionRecord(owner, state.instance.id);
-  if (deletion) return { ...state, deletion, status: deletion.status === 'deleting' && Date.now() - deletion.updatedAt > 120000 ? 'delete-unknown' : deletion.status, canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canObserve: false, canVerify: false, canRestart: false, canResume: false, canRetire: false, canReconcileDeletion: connectedEnabled(env) && deletion.status === 'delete-unknown' };
+  if (deletion) {
+    const lane = deletion.status === 'deleted' ? { status: 'not-held', taskIds: [] } : await instanceLane(env, owner, state.instance.id, null, deletion);
+    return { ...state, deletion, lane, status: deletion.status === 'deleting' && Date.now() - deletion.updatedAt > 120000 ? 'delete-unknown' : deletion.status, canUpdate: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canObserve: false, canVerify: false, canRestart: false, canResume: false, canRetire: false, canReconcileDeletion: connectedEnabled(env) && deletion.status === 'delete-unknown' };
+  }
   let supported = false; try { deletionInventory(state.instance); supported = !!state.instance.connections?.cloudflare; } catch { /* 未支持的资源不能部分销毁。 */ }
   return { ...state, canRetire: connectedEnabled(env) && retirementSupported(state.instance) && ['succeeded', 'deployed-unverified'].includes(state.job?.status), canDelete: connectedEnabled(env) && supported && !state.instance.previewOf && (state.status === 'imported' || ['succeeded', 'deployed-unverified'].includes(state.job?.status)) };
 }
@@ -56,16 +70,19 @@ export async function serviceState(env, vault, owner, input) {
   if (record.status === 'preparation-unconfirmed') {
     const pending = connectedEnabled(env) && !lookup.retirement && !lookup.deletion && await connectedStub(env, latest.taskId).uninitialized();
     return { ...record, instance: latest.service ?? { id: input.instanceId }, history, canUpdate: false,
+      lane: await instanceLane(env, owner, input.instanceId, latest),
       canResume: pending && recoverablePreparation(latest), canSupersede: pending && supersedableUpdate(latest),
       ...(latest.superseding ? { superseding: true } : {}) };
   }
   const { plan } = bundle.record;
   const verification = await verificationState(env, owner, latest.taskId, input.reconcile, bundle.verification);
   const terminal = ['succeeded', 'deployed-unverified'].includes(record.job?.status), previewInstance = !!plan.previewOf;
+  // connectedStateBundle already completed or confirmed the release for these terminal heads.
+  const lane = terminal ? { status: 'not-held', taskIds: [] } : await instanceLane(env, owner, input.instanceId, latest);
   const previewDeleted = (plan.operation?.action === 'destroy-preview' || repairedCleanup(record.job?.request ?? {})) && record.job?.status === 'succeeded';
   if (previewDeleted) await vault.markPreviewDeleted(owner, input.instanceId);
   const instance = serviceSummary(latest.taskId, plan);
-  return deletionState(env, vault, owner, { ...record, verification, canVerify: connectedEnabled(env) && !verification && canVerifyService(plan, record.job), instance, history, configuration: plan.configuration, declaration: plan.application.declaration,
+  return deletionState(env, vault, owner, { ...record, lane, verification, canVerify: connectedEnabled(env) && !verification && canVerifyService(plan, record.job), instance, history, configuration: plan.configuration, declaration: plan.application.declaration,
     observation: lookup.observation, canObserve: connectedEnabled(env) && !lookup.observation && observationEligible(instance, bundle.job, verification),
     canUpdate: connectedEnabled(env) && terminal && !previewInstance,
     canRestart: connectedEnabled(env) && canRestartUpdate(plan, record.job) && record.attempts.length < 3,

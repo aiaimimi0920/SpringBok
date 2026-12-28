@@ -433,6 +433,22 @@ export class DeploymentLocks extends DurableObject {
       return {bound:true};
     });
   }
+  instanceHolders(owner, instanceId, operationId) {
+    const lane = this.inspectLane(owner, null), sql = this.ctx.storage.sql;
+    if (!importedId(instanceId)) connectedTaskId(instanceId);
+    if (operationId !== null) {
+      connectedTaskId(operationId);
+      if (lane.available || !sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deletion_claims'").toArray().length) return [];
+      const deletion = sql.exec('SELECT 1 FROM deletion_claims WHERE owner=? AND instance=? AND operation=? AND finished=0', owner, instanceId, operationId);
+      return deletion.toArray().length && activeTask(sql, operationId) ? [operationId] : [];
+    }
+    // A repair can be reserved before the owning lane has transferred from its parent.
+    return (lane.blockingTaskIds ?? []).filter(id => {
+      const claim = JSON.parse(sql.exec('SELECT identity FROM deployment_claims WHERE task=?', id).one().identity);
+      requireSba(claim.owner === owner && claim.taskId === id && !claim.superseded);
+      return (claim.instanceId ?? id) === instanceId;
+    });
+  }
   inspectTargets(owner, scope, keys, instanceId) {
     const { available } = this.inspectLane(owner, scope);
     if (instanceId !== null) connectedTaskId(instanceId);

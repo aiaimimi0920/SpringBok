@@ -49,6 +49,23 @@ export const statusTone = status => status === 'succeeded' ? 'success' : status 
 
 export const activeJob = status => ['dispatching', 'dispatched', 'dispatch-unknown', 'running'].includes(status);
 
+// Group current instance heads only. Verification is independent of the parent receipt.
+export function attentionGroups(state) {
+  if (!state) return [];
+  const status = state.status ?? state.job?.status;
+  if (['deleted', 'retired', 'superseded', 'loading', 'submitting'].includes(status)) return [];
+  if (status === 'unavailable') return ['uncertain'];
+  const groups = [], verification = state.deletion ? null : state.verification;
+  const uncertain = ['preparation-unconfirmed', 'dispatch-unknown', 'unknown', 'delete-unknown'].includes(status);
+  if (uncertain || !status || state.lane?.status === 'unknown' || (verification && verificationStatus(verification.status).tone === 'warning')) groups.push('uncertain');
+  if (state.lane?.status === 'held') groups.push('held');
+  if ((uncertain || status === 'failed' || status === 'dispatched') &&
+      (state.canResume || state.canRestart || state.canRepair || state.canInspect || state.canSupersede || state.canReconcileDeletion)) groups.push('recovery');
+  if ((status === 'deployed-unverified' && verification?.status !== 'succeeded') || activeJob(verification?.status)) groups.push('verify');
+  if (status === 'failed' || verification?.status === 'failed') groups.push('failed');
+  return groups;
+}
+
 export function verificationStatus(status) {
   if (status === 'succeeded') return { label: '可用性已验证', detail: '通过', tone: 'success' };
   if (status === 'failed') return { label: '验证失败', detail: '未通过', tone: 'error' };
@@ -60,6 +77,7 @@ export function verificationStatus(status) {
 // Keep the last receipts for diagnostics, never the previous response's action grants.
 export function unavailableService(state) {
   const snapshot = { ...state, status: 'unavailable', testUrls: [] };
+  delete snapshot.lane;
   for (const key of Object.keys(snapshot)) if (/^can[A-Z]/.test(key)) snapshot[key] = false;
   return snapshot;
 }

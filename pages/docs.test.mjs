@@ -86,6 +86,8 @@ test('both audiences share references and tested examples', async () => {
     'acceptUnverifiedReferences', 'prepareEnrollment', 'delete-reconcile', '不代表线上已启用']) assert.ok(management.includes(text), text);
   const api = await readFile(resolve(root, 'ai-docs/api.md'), 'utf8');
   const validation = await readFile(resolve(root, 'ai-docs/validation.md'), 'utf8');
+  for (const guide of [management, api]) for (const field of ['lane.status', 'lane.taskIds', 'not-held', 'unknown']) assert.ok(guide.includes(field), field);
+  for (const label of ['恢复候选', '待验证', '通道占用']) assert.ok(validation.includes(label), label);
   for (const field of ['job.status', 'verification.status', 'deployed-unverified', 'dispatch-unknown']) assert.ok(validation.includes(field), field);
   for (const guide of [management, api, validation]) for (const name of ['account-lane-busy', 'reservation', 'not-attempted', 'recorded', 'blockingTaskIds']) assert.ok(guide.includes(name), name);
   assert.ok(management.includes("state.status ?? state.job?.status ?? 'unknown'"));

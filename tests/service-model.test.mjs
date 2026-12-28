@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeJob, boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText, serviceRequestError, unavailableService, verificationStatus } from '../public/cloud-admin/service-model.mjs';
+import { activeJob, attentionGroups, boundResources, resourceMetrics, confirmedVersion, newerVersion, statusText, serviceRequestError, unavailableService, verificationStatus } from '../public/cloud-admin/service-model.mjs';
+test('inbox separates lane ownership, possible recovery, parent receipt and independent verification', () => {
+  const held = { status: 'held', taskIds: ['task'] }, verified = { status: 'succeeded' };
+  const parent = { job: { status: 'deployed-unverified' } };
+  assert.deepEqual(attentionGroups({ status: 'preparation-unconfirmed', canResume: true }), ['uncertain', 'recovery']);
+  assert.deepEqual(attentionGroups({ status: 'dispatched', canRestart: true, lane: held }), ['held', 'recovery']);
+  assert.deepEqual(attentionGroups({ job: { status: 'running' }, lane: {status: 'unknown'} }), ['uncertain']);
+  assert.deepEqual(attentionGroups({ status: 'unknown', lane: held, verification: verified }), ['uncertain', 'held']);
+  assert.deepEqual(attentionGroups({ status: 'failed', canRepair: true }), ['recovery', 'failed']);
+  assert.deepEqual(attentionGroups({ ...parent, status: 'delete-unknown', deletion: {}, canReconcileDeletion: true }), ['uncertain', 'recovery']);
+  assert.deepEqual(attentionGroups(parent), ['verify']);
+  assert.deepEqual(attentionGroups({ ...parent, verification: verified }), []);
+  assert.deepEqual(attentionGroups({ ...parent, verification: { status: 'failed' } }), ['verify', 'failed']);
+  assert.deepEqual(attentionGroups({ job: verified, verification: { status: 'dispatch-unknown' } }), ['uncertain', 'verify']);
+  assert.deepEqual(attentionGroups(unavailableService({ ...parent, lane: held, canRestart: true })), ['uncertain']);
+  for (const status of ['deleted', 'retired', 'superseded', 'loading']) assert.deepEqual(attentionGroups({ ...parent, status, lane: held }), []);
+});
 test('verification labels and polling distinguish uncertain dispatch from uncertain result', () => {
   for (const status of ['dispatching', 'dispatched', 'running', 'dispatch-unknown']) assert.equal(activeJob(status), true);
   for (const status of ['succeeded', 'failed', 'unknown', 'unrecognized', undefined]) assert.equal(activeJob(status), false);

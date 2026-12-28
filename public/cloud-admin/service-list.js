@@ -1,4 +1,4 @@
-import { activeJob, boundResources, confirmedVersion, resourceCountText, resourceMetrics, statusText, statusTone, unavailableService, verificationStatus } from './service-model.mjs';
+import { activeJob, attentionGroups, boundResources, confirmedVersion, resourceCountText, resourceMetrics, statusText, statusTone, unavailableService, verificationStatus } from './service-model.mjs';
 import { resourceLabels } from './resource-model.mjs';
 import { importedDetails } from './service-import.js';
 import { resumePreparation, restartLabel, supersedeUpdate } from './preparation-recovery.js';
@@ -17,6 +17,40 @@ export function createServiceList(page) {
   const usage = new Map(), historyRecords = new Map(), usagePending = new Set(), deletionChecks = new Set();
   const expanded = new Set(), statistics = new Set();
   let pollTimer, listBusy = false, pendingFullRefresh = false, refreshAfterDialog = false;
+
+  let filter = 'all';
+  const inbox = $('service-inbox'), filters = new Map();
+  const labels = { all: '全部', attention: '待处理', uncertain: '未确认', held: '占用通道', recovery: '恢复候选', verify: '待验证', failed: '失败' };
+  for (const key of Object.keys(labels)) {
+    const button = element('button'); button.type = 'button'; button.dataset.filter = key;
+    button.setAttribute('aria-controls', 'service-list');
+    button.addEventListener('click', () => { filter = key; renderInstances(); });
+    filters.set(key, button); inbox.append(button);
+  }
+  const refresh = element('button', '刷新状态'); refresh.type = 'button';
+  const progress = element('small', '', 'muted');
+  refresh.addEventListener('click', () => { if (!listBusy) { notice(''); void refreshInstances(); } }); inbox.append(progress, refresh);
+
+  function visibleInstances() {
+    const visible = [], counts = { all: 0, attention: 0, loading: 0 };
+    for (const [id, entry] of instances) {
+      const state = states.get(id);
+      if (state?.status === 'deleted') continue;
+      if (!state) counts.loading++;
+      const groups = attentionGroups(state);
+      counts.all++; if (groups.length) counts.attention++;
+      for (const key of groups) counts[key] = (counts[key] ?? 0) + 1;
+      if (filter === 'all' || (filter === 'attention' ? groups.length : groups.includes(filter))) visible.push([id, entry]);
+    }
+    inbox.hidden = !counts.all && filter === 'all';
+    progress.hidden = !counts.loading;
+    progress.textContent = counts.loading ? `读取中 ${counts.loading}` : '';
+    for (const [key, button] of filters) {
+      button.textContent = `${labels[key]} ${counts[key] ?? 0}`;
+      button.setAttribute('aria-pressed', String(key === filter));
+    }
+    return visible;
+  }
 
   function focusKey(node, key) { node.dataset.focusKey = key; return node; }
   function fold(key, label, content) {
@@ -66,14 +100,17 @@ export function createServiceList(page) {
     const mainEl = document.querySelector('main'), scroll = mainEl?.scrollTop ?? 0;
     const preScroll = new Map([...$('service-list').querySelectorAll('pre[data-scroll-key]')].map(node => [node.dataset.scrollKey, node.scrollTop]));
     const rows = [];
-    for (const [id, entry] of instances) {
+    for (const [id, entry] of visibleInstances()) {
       const state = states.get(id), instance = state?.instance ?? entry.summary, app = instance?.application;
-      if (state?.status === 'deleted') continue;
       const status = state?.status ?? state?.job?.status ?? 'loading', confirmed = confirmedVersion(state);
       const li = element('li'); li.dataset.instanceId = id;
       const row = element('div', undefined, 'service-row');
       const title = element('div', undefined, 'service-title'); title.append(element('h2', app?.name ?? '部署任务'), element('p', app?.repository ?? entry.taskId, 'muted'));
       if (instance?.previewOf) title.append(element('small', '预升级测试 · ' + instance.previewOf.environment));
+      if (filter !== 'all') {
+        const task = state?.deletion?.operationId ?? state?.taskId ?? entry.taskId;
+        if (task) title.append(element('small', task, 'muted'));
+      }
       const version = element('div', undefined, 'service-version');
       version.append(element('span', confirmed ? (state?.observation ? '上次确认 v' : 'v') + confirmed.version : instance?.action === 'import' ? '版本未知' : app ? '目标 v' + app.version : '—'));
       if (state?.observation) version.append(element('small', '现场登记：目标 v' + state.observation.requestedVersion));
@@ -94,6 +131,8 @@ export function createServiceList(page) {
       const receipts = element('div');
       const badge = element('span', state?.observation && status === 'unknown' ? '历史保全未确认' : label ?? summary, 'service-status');
       badge.dataset.tone = statusTone(status); receipts.append(badge);
+      if (state?.lane?.status === 'held') receipts.append(element('small', '占用通道'));
+      if (state?.lane?.status === 'unknown') receipts.append(element('small', '通道未确认'));
       if (verification && status !== 'unavailable' && !state.deletion) {
         const availability = element('small', verification.label);
         availability.dataset.tone = verification.tone; receipts.append(availability);
@@ -182,6 +221,7 @@ export function createServiceList(page) {
       if (instance) {
         const info = element('dl');
         for (const [name, value] of [['实例', id], ['任务', state?.taskId ?? entry.taskId ?? '—'], ['目标版本', app?.version ? `v${app.version} · ${app.sourceSha}` : '—'], ['最近提交', new Date(entry.createdAt).toLocaleString()], ['错误代码', state?.job?.errorCode ?? state?.errorCode ?? '—']]) info.append(element('dt', name), element('dd', value));
+        for (const holder of state?.lane?.taskIds ?? []) info.append(element('dt', '占用通道'), element('dd', holder));
         detailPanel.append(info);
         appendCheckpoints(detailPanel, id + '/checkpoints', state?.checkpoints);
         if(state?.engine){
@@ -259,10 +299,13 @@ export function createServiceList(page) {
     $('service-list').replaceChildren(...rows);
     if (mainEl) mainEl.scrollTop = scroll;
     for (const [key, top] of preScroll) if (top > 0) { const node = $('service-list').querySelector(`pre[data-scroll-key="${CSS.escape(key)}"]`); if (node) node.scrollTop = top; }
-    $('service-empty').hidden = rows.length > 0;
+    $('service-empty').textContent = filter === 'all' ? '尚无服务部署' : '暂无匹配任务';
+    $('service-empty').hidden = rows.length > 0 || !progress.hidden;
     if (active) {
       const target = document.querySelector(`[data-focus-key="${CSS.escape(active)}"]`);
-      (target ?? (!instances.has(active.split('/')[0]) || states.get(active.split('/')[0])?.status === 'deleted' ? $('service-add') : null))?.focus({ preventScroll: true });
+      const id = active.split('/')[0], removed = !instances.has(id) || states.get(id)?.status === 'deleted';
+      const fallback = filter !== 'all' ? filters.get(filter) : removed ? $('service-add') : null;
+      (target ?? fallback)?.focus({ preventScroll: true });
     }
   }
   async function loadUsage(instance, version) {
@@ -299,7 +342,7 @@ export function createServiceList(page) {
         const result = await request(api + 'services'); if (!current(version)) return;
         queue.show(result.queue ?? []);
         instances = new Map(result.services.map(entry => [entry.id, entry]));
-        states = new Map([...states].filter(([id]) => instances.has(id)));
+        states = new Map([...states].filter(([id, state]) => instances.has(id) && state.taskId === instances.get(id).taskId));
       }
       instances = new Map([...instances].sort((a, b) => b[1].createdAt - a[1].createdAt)); renderInstances();
       await pool([...instances.keys()].filter(id => !activeOnly || activeInstance(states.get(id))), async id => {
@@ -309,8 +352,12 @@ export function createServiceList(page) {
           if (state.status !== 'deleted') await loadUsage(state.instance, version);
         } catch (error) { if (current(version)) { states.set(id, unavailableService(states.get(id))); notice(error.message, 'error'); renderInstances(); } }
       });
-    } catch (error) { if (current(version)) notice(error.message, 'error'); }
-    finally {
+    } catch (error) {
+      if (current(version)) {
+        for (const id of instances.keys()) states.set(id, unavailableService(states.get(id)));
+        renderInstances(); notice(error.message, 'error');
+      }
+    } finally {
       if (current(version)) {
         listBusy = false; clearTimeout(pollTimer);
         if (pendingFullRefresh) { pendingFullRefresh = false; void refreshInstances(false); }
@@ -335,6 +382,8 @@ export function createServiceList(page) {
     render: renderInstances,
     reset() {
       clearPerformance(); queue.reset();
+      filter = 'all'; inbox.hidden = true; progress.textContent = '';
+      for (const button of filters.values()) { button.textContent = ''; button.removeAttribute('aria-pressed'); }
       clearTimeout(pollTimer); listBusy = pendingFullRefresh = refreshAfterDialog = false;
       instances.clear(); states.clear(); usage.clear(); historyRecords.clear(); usagePending.clear(); deletionChecks.clear();
     },

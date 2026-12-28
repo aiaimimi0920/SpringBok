@@ -5,6 +5,22 @@ import { fakeToken } from './connections-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { manifest } from './sba-fixture.mjs';
 const nextTask=()=>`dc-${randomUUID().replaceAll('-','')}`;
+test('instance lane reports only actual owner-scoped holders, then release without changing the receipt', async t => {
+  const { f, auth, preview, submit, api, machine, receipt } = await connectedFixture();
+  t.after(() => f.close());
+  const ticket = await preview(), id = ticket.taskId;
+  const read = async reconcile => (await api('service-state', { instanceId: id, reconcile })).json();
+  assert.equal((await submit(ticket)).status, 200);
+  assert.deepEqual((await read(false)).lane, { status: 'held', taskIds: [id] });
+  const ns = await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+  const locks = ns.get(ns.idFromName('deployment-account/v1/' + 'a'.repeat(32)));
+  assert.deepEqual(await locks.instanceHolders('f'.repeat(64), id, null), []);
+  assert.deepEqual(await locks.instanceHolders(auth.ownerId, nextTask(), null), []);
+  receipt(await (await machine()).json(), 'deployed-unverified');
+  const state = await read(true);
+  assert.equal(state.job.status, 'deployed-unverified');
+  assert.deepEqual(state.lane, { status: 'not-held', taskIds: [] });
+});
 test('opt-in health check aggregates read evidence, pin and ownership without reserving or dispatching', async t => {
   const { f, auth, post, input, state, api } = await connectedFixture();
   t.after(() => f.close());
@@ -122,6 +138,7 @@ test('parallel slots persist, reject overlapping scopes, identities and owners, 
     assert.deepEqual(await inspect(owner,null),{available:true});assert.deepEqual(await stub.laneTables(),[]);
     const claim=(i,who=owner,scope='repo/env'+i,ref='res'+i)=>stub.claim(who,ids[i],account,scope,[],digest,[ref],null,true);
     await Promise.all([claim(0),claim(1)]);
+    assert.deepEqual(await stub.instanceHolders(owner, ids[1], null), [ids[1]]);
     assert.deepEqual(await inspect(owner,'repo/env2'),{available:true});
     assert.deepEqual(await inspect(owner,'repo/env1'),{available:false,blockingTaskIds:[ids[1]]});
     assert.deepEqual(await inspect(owner,null),{available:false,blockingTaskIds:ids.slice(0,2).sort()});

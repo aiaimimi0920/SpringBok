@@ -287,6 +287,7 @@ test('known busy lane leaves the old head intact; a post-check race records the 
     assert.equal(unconfirmed.status, 'preparation-unconfirmed');
     assert.equal(unconfirmed.canUpdate, false);
     assert.equal(unconfirmed.canResume, true);
+    assert.deepEqual(unconfirmed.lane, { status: 'not-held', taskIds: [] }, 'another instance holds the account');
 
     // While the concurrent service still holds the account lane, resume-plan rejects with account-lane-busy without consuming recovery.
     const busyPlan = await f.service('resume-plan', { taskId: update.taskId });

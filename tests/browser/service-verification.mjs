@@ -16,12 +16,16 @@ try{
   receipt(await(await machine()).json(),'unknown',{errorCode:'NACCOUNT_PRESERVATION_FAILED'});
   await api('reconcile',{taskId:plan.taskId});await ready(page);
   await page.getByText('结果未确认',{exact:true}).waitFor();
+  await page.getByRole('button', { name: '占用通道 1', exact: true }).click();
+  assert.ok((await page.locator('.service-title').textContent()).includes(plan.taskId));
   state.runStatus='in_progress';await page.getByRole('button',{name:'验证可用性',exact:true}).click();
   await page.getByText('验证中',{exact:true}).waitFor();assert.equal(state.dispatches,3);assert.equal(state.request.action,'verify');
   const parent = page.locator('.service-row .service-status');
   assert.equal(await parent.textContent(), '结果未确认');
   const permit=await(await machine()).json();assert.equal(permit.secrets.CLOUDFLARE_API_TOKEN,'verification-not-applicable');receipt(permit);
   await ready(page);await page.getByText('可用性已验证',{exact:true}).waitFor();
+  await page.getByRole('button', { name: '未确认 1', exact: true }).waitFor();
+  await page.getByRole('button', { name: '待验证 0', exact: true }).waitFor();
   assert.equal(await parent.textContent(), '结果未确认');
   assert.equal(await parent.getAttribute('data-tone'), 'warning');
   await page.getByRole('button',{name:'详情',exact:true}).click();

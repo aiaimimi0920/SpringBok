@@ -77,6 +77,10 @@
 #service-queue article { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--neuro-line); }
 #service-queue small { display: block; color: var(--neuro-text-muted); }
 #service-queue button { flex-shrink: 0; }
+#service-inbox { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+#service-inbox button { font-size: 13px; min-height: 36px; padding: 6px 10px; }
+#service-inbox button[aria-pressed="true"] { border-color: var(--neuro-signal-yellow); box-shadow: inset 0 -2px var(--neuro-signal-yellow); }
+#service-inbox button:last-child { margin-inline-start: auto; }
 #service-performance article { padding: 12px 0; border-top: 1px solid var(--neuro-line); }
 #service-performance .measurements { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); gap: 12px; }
 #service-performance dt { color: var(--neuro-text-muted); }

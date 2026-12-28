@@ -18,13 +18,17 @@ try{
   await page.getByText('结果未确认',{exact:true}).waitFor();
   state.runStatus='in_progress';await page.getByRole('button',{name:'验证可用性',exact:true}).click();
   await page.getByText('验证中',{exact:true}).waitFor();assert.equal(state.dispatches,3);assert.equal(state.request.action,'verify');
+  const parent = page.locator('.service-row .service-status');
+  assert.equal(await parent.textContent(), '结果未确认');
   const permit=await(await machine()).json();assert.equal(permit.secrets.CLOUDFLARE_API_TOKEN,'verification-not-applicable');receipt(permit);
   await ready(page);await page.getByText('可用性已验证',{exact:true}).waitFor();
+  assert.equal(await parent.textContent(), '结果未确认');
+  assert.equal(await parent.getAttribute('data-tone'), 'warning');
   await page.getByRole('button',{name:'详情',exact:true}).click();
   assert.equal(await page.getByText('NACCOUNT_PRESERVATION_FAILED',{exact:true}).count(),1);
   assert.equal(await page.getByRole('button',{name:'升级',exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole('button',{name:'删除',exact:true}).isDisabled(),true);
-  assert.equal(await page.getByText('结果未确认',{exact:true}).count(),1);
+  assert.equal(await page.locator('.service-details').getByText('结果未确认',{exact:true}).count(),1);
   const prior=state.provider,versionId='00000000-0000-0000-0000-000000000001';
   state.resources=null;
   state.provider=(request, context)=>{
@@ -43,6 +47,8 @@ try{
   await dialog.getByRole('button',{name:'确认登记',exact:true}).click();
   await page.getByText('现场登记：目标 v2.0.0',{exact:true}).waitFor();
   await page.getByText('历史保全未确认',{exact:true}).waitFor();
+  assert.equal(await parent.getAttribute('data-tone'), 'warning');
+  assert.equal(await page.locator('.service-row').getByText('可用性已验证',{exact:true}).count(),1);
   assert.equal(await page.getByText('结果未确认',{exact:true}).count(),1);
   assert.equal(await page.getByText('通过',{exact:true}).count(),1);
   assert.equal(await page.getByRole('button',{name:'升级',exact:true}).isDisabled(),true);

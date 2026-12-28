@@ -46,6 +46,24 @@ export const statusText = status => ({
 }[status] ?? '状态未知');
 export const statusTone = status => status === 'succeeded' ? 'success' : status === 'failed' || status === 'unavailable' ? 'error' :
   ['unknown', 'dispatch-unknown', 'deployed-unverified', 'preparation-unconfirmed', 'delete-unknown'].includes(status) ? 'warning' : 'info';
+
+export const activeJob = status => ['dispatching', 'dispatched', 'dispatch-unknown', 'running'].includes(status);
+
+export function verificationStatus(status) {
+  if (status === 'succeeded') return { label: '可用性已验证', detail: '通过', tone: 'success' };
+  if (status === 'failed') return { label: '验证失败', detail: '未通过', tone: 'error' };
+  if (status === 'dispatch-unknown') return { label: '验证派发未确认', detail: '派发未确认', tone: 'warning' };
+  if (activeJob(status)) return { label: '验证中', detail: '进行中', tone: 'info' };
+  return { label: '验证结果未确认', detail: '未确认', tone: 'warning' };
+}
+
+// Keep the last receipts for diagnostics, never the previous response's action grants.
+export function unavailableService(state) {
+  const snapshot = { ...state, status: 'unavailable', testUrls: [] };
+  for (const key of Object.keys(snapshot)) if (/^can[A-Z]/.test(key)) snapshot[key] = false;
+  return snapshot;
+}
+
 export const valueAt = (root, path) => path.reduce((value, key) => value && Object.hasOwn(value, key) ? value[key] : undefined, root);
 export function newerVersion(next, previous) {
   const valid = value => typeof value === 'string' && /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(value);
@@ -78,6 +96,6 @@ export function confirmedVersion(state) {
   const job = state?.job, previous = state?.instance?.previous;
   if (state?.status === 'deleted' || job?.request?.context?.cleanup) return null;
   if (['succeeded', 'deployed-unverified'].includes(job?.status)) return { version: job.request.applicationVersion, sourceSha: job.request.sourceSha };
-  if (state?.instance?.action === 'repair') return null;
+  if (['repair', 'recover'].includes(state?.instance?.action)) return null;
   return previous ? { version: previous.applicationVersion, sourceSha: previous.sourceSha } : null;
 }

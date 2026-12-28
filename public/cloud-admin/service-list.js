@@ -1,4 +1,4 @@
-import { boundResources, confirmedVersion, resourceCountText, resourceMetrics, statusText, statusTone } from './service-model.mjs';
+import { activeJob, boundResources, confirmedVersion, resourceCountText, resourceMetrics, statusText, statusTone, unavailableService, verificationStatus } from './service-model.mjs';
 import { resourceLabels } from './resource-model.mjs';
 import { importedDetails } from './service-import.js';
 import { resumePreparation, restartLabel, supersedeUpdate } from './preparation-recovery.js';
@@ -85,9 +85,17 @@ export function createServiceList(page) {
         }
       }
       const label = instance?.action === 'destroy-preview' || state?.job?.request?.context?.cleanup ? ({ running: '正在清理', failed: '清理失败', unknown: '清理结果未确认' })[status] : null;
-      const availability = status !== 'unavailable' && state?.verification?.status === 'succeeded' && !state?.deletion;
-      const verifying = status !== 'unavailable' && ['dispatching','dispatched','running'].includes(state?.verification?.status);
-      const badge = element('span', state?.observation && status === 'unknown' ? '历史保全未确认' : availability ? '可用性已验证' : verifying ? '验证中' : label ?? statusText(status), 'service-status'); badge.dataset.tone = availability && !state?.observation ? 'success' : statusTone(status);
+      const verification = state?.verification && verificationStatus(state.verification.status);
+      const parentStatus = state?.job?.status ?? status;
+      const deployment = parentStatus === 'deployed-unverified' && verification ? '已部署，待验收' : statusText(parentStatus);
+      const summary = status === parentStatus ? deployment : statusText(status);
+      const receipts = element('div');
+      const badge = element('span', state?.observation && status === 'unknown' ? '历史保全未确认' : label ?? summary, 'service-status');
+      badge.dataset.tone = statusTone(status); receipts.append(badge);
+      if (verification && status !== 'unavailable' && !state.deletion) {
+        const availability = element('small', verification.label);
+        availability.dataset.tone = verification.tone; receipts.append(availability);
+      }
       const resource = element('div', resourceCountText(instance), 'service-bindings');
       if (instance?.connections) {
         const bound = boundResources(instance), values = bound.slice(0, 2).map(item => `${item.name} ${resourceMetrics(instance, item, usage)[0].text}`);
@@ -167,7 +175,7 @@ export function createServiceList(page) {
         const repair=focusKey(element('button','修复'),id+'/repair');repair.type='button';repair.disabled=!page.session;
         repair.addEventListener('click',()=>void openDialog(state,repair,'repair'));actions.append(repair);
       }
-      row.append(title, version, target, badge, resource, actions); li.append(row);
+      row.append(title, version, target, receipts, resource, actions); li.append(row);
       const detailPanel = element('div', undefined, 'service-details'); detailPanel.id = 'details-' + id; detailPanel.hidden = !expanded.has(id);
       if (instance) {
         const info = element('dl');
@@ -192,7 +200,11 @@ export function createServiceList(page) {
         }
         if(state?.verification){
           const verified=state.verification,proof=element('dl');
-          for(const [name,value] of [['部署结果',statusText(status)],['可用性验证',verified.status==='succeeded'?'通过':statusText(verified.status)],['验证任务',verified.taskId],['验证提交时间',new Date(verified.createdAt).toLocaleString()]])proof.append(element('dt',name),element('dd',value));
+          const prefix = status === 'unavailable' ? '上次' : '';
+          for (const [name, value] of [[prefix + '部署结果', deployment], [prefix + '可用性验证', verification.detail],
+            ['验证任务', verified.taskId], ['验证提交时间', new Date(verified.createdAt).toLocaleString()]]) {
+            proof.append(element('dt', name), element('dd', value));
+          }
           const verifyPre = element('pre',JSON.stringify(verified.job?.result??{status:verified.status,errorCode:verified.errorCode??null},null,2)); verifyPre.dataset.scrollKey = id + '/verify-pre';
           detailPanel.append(proof,fold(id+'/verification','验证回执',verifyPre));
           appendDiagnostics(detailPanel, id + '/verify-diagnostics', verified.job?.result, '验证诊断');
@@ -217,7 +229,7 @@ export function createServiceList(page) {
         const records = element('div');
         for (const item of state?.history ?? []) {
           const itemRow = element('div', undefined, 'service-history-row');
-          const button = focusKey(element('button', `${({ update: '升级', repair: '修复', preview: '预升级测试', 'destroy-preview': '删除测试环境' })[item.action] ?? '部署'} · ${item.application ? 'v' + item.application.version : item.taskId} · ${new Date(item.createdAt).toLocaleString()}`), id + '/task/' + item.taskId); button.type = 'button';
+          const button = focusKey(element('button', `${({ update: '升级', repair: '修复', recover: '恢复', preview: '预升级测试', 'destroy-preview': '删除测试环境' })[item.action] ?? '部署'} · ${item.application ? 'v' + item.application.version : item.taskId} · ${new Date(item.createdAt).toLocaleString()}`), id + '/task/' + item.taskId); button.type = 'button';
           if (item.supersededBy) button.append(' · 已替换');
           const output = element('pre'), cached = historyRecords.get(item.taskId); output.dataset.scrollKey = id + '/history-pre/' + item.taskId; if (cached) output.textContent = JSON.stringify(cached.job ?? cached, null, 2);
           button.addEventListener('click', async () => {
@@ -266,7 +278,7 @@ export function createServiceList(page) {
   }
   function activeInstance(state) {
     if (state?.status === 'deleted') return false;
-    return state?.status === 'deleting' || ['dispatching','dispatched','running'].includes(state?.verification?.status) || ['dispatching', 'dispatched', 'dispatch-unknown', 'running', 'submitting'].includes(state?.job?.status ?? state?.status);
+    return ['deleting', 'submitting'].includes(state?.status) || activeJob(state?.verification?.status) || activeJob(state?.job?.status ?? state?.status);
   }
   async function refreshInstances(activeOnly = false) {
     if (!page.session) return;
@@ -286,7 +298,7 @@ export function createServiceList(page) {
           const state = await request(api + 'service-state', { instanceId: id, reconcile: true });
           if (!current(version)) return; states.set(id, state); renderInstances();
           if (state.status !== 'deleted') await loadUsage(state.instance, version);
-        } catch (error) { if (current(version)) { states.set(id, { ...(states.get(id) ?? {}), status: 'unavailable', canUpdate: false, canResume: false, canSupersede: false, canRestart: false, canRepair: false, canPreview: false, canDeletePreview: false, canDelete: false, canReconcileDeletion: false, canVerify: false, canRetire: false, testUrls: [] }); notice(error.message, 'error'); renderInstances(); } }
+        } catch (error) { if (current(version)) { states.set(id, unavailableService(states.get(id))); notice(error.message, 'error'); renderInstances(); } }
       });
     } catch (error) { if (current(version)) notice(error.message, 'error'); }
     finally {

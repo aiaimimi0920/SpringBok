@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+CTRL-DR-01 首轮 CodeQL `Potential file system race condition`：改为单一文件句柄独占创建、同步、限长读取与回验，不按路径二次打开。
+
 **CTRL-DR-01 · Codex（本地验证通过）**：[受控身份映射与代码晋升](private-cloud-management.md)、[按 owner 导出加密恢复索引](../ai-docs/management-api.md)。workerd 身份及两类 key 46 项、VPS 17 项、加密与模拟晋升 4 项、文档与安全合同 21 项、示例、构建及 actionlint 通过。已只读核对已发版本的绑定类型。下一步审查 PR/main；未在线切换身份、导出数据或执行新晋升脚本，不是全库恢复演练。VPS-14 已合并 #220，main `65ccca1` 16 项通过；线上仍为 `a9b5e4d`。
 
 VPS-14 首轮 CodeQL 标记重复键反例中单次字符串替换；改为从首字符切片构造样本，保留相同的拒绝断言。

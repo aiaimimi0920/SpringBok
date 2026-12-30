@@ -139,6 +139,12 @@ export class SbaDeployment extends DurableObject {
   authorizeUnstartedRestart() { throw new Error('restart not authorized'); }
   unstartedAttempts(actor) { return this.#run(actor, job => this.#readAttempts(job)); }
   async restartUnstarted(actor, proof) {
+    return this.#closeAttempt(actor, proof, false);
+  }
+  async fenceUnstartedUpdate(actor, proof) {
+    return this.#closeAttempt(actor, proof, true);
+  }
+  async #closeAttempt(actor, proof, fence) {
     requireSba(typeof actor === 'string' && /^[a-f0-9]{64}$/.test(actor));
     await this.authorizeUnstartedRestart(actor);
     return this.#run(actor, async (job, _save, policy) => {
@@ -150,7 +156,12 @@ export class SbaDeployment extends DurableObject {
         proof.executorSha === policy.github.executorSha && ['failure', 'cancelled', 'timed_out'].includes(proof.conclusion) &&
         id(proof.verifiedAt) && proof.verifiedAt <= Date.now() && proof.verifiedAt > Date.now() - 60000);
       const record = { job, proof }, digest = await sbaDigest(record), now = Date.now();
-      const next = { ...job, status: 'dispatching', runId: null, submittedAt: now, permitDeadline: now + 900000, errorCode: null };
+      // Archive and revoke atomically with respect to both permits and restarts.
+      // Even an older controller cannot discover, restart or permit this frozen job.
+      if (fence) requireSba(job.request.action === 'update' && job.status === 'unknown' &&
+        job.errorCode === 'SBA_RUN_UNCONFIRMED' && proof.conclusion === 'failure' && !(await this.#readAttempts(job)).length);
+      const next = fence ? { ...job, runId: null, errorCode: 'SBA_UPDATE_FENCED' } :
+        { ...job, status: 'dispatching', runId: null, submittedAt: now, permitDeadline: now + 900000, errorCode: null };
       this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
         sql.exec('CREATE TABLE IF NOT EXISTS sba_unstarted_attempts (run_id INTEGER PRIMARY KEY, record TEXT NOT NULL, digest TEXT NOT NULL)');
@@ -158,6 +169,7 @@ export class SbaDeployment extends DurableObject {
         sql.exec('INSERT INTO sba_unstarted_attempts VALUES(?,?,?)', job.runId, JSON.stringify(record), digest);
         sql.exec('UPDATE sba_deployment SET state=? WHERE id=1', JSON.stringify(next));
       });
+      if (fence) return { fenced: true };
       // 持久化旧执行和撤销旧 run 绑定后，只交付一次新 dispatch 权；不释放账户锁。
       return { request: next.request, manifest: next.manifest };
     });

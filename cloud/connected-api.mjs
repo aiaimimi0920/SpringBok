@@ -93,10 +93,11 @@ async function claimDeployment(env,owner,taskId,plan,accountIds){
 export async function connectedStateBundle(env,owner,taskId,reconcile=false,fallbackEntry=undefined){
   connectedTaskId(taskId);const stub=connectedStub(env,taskId);
   let bundle=await stub.fullState(owner);
-  if(bundle.uninitialized){
+  if(bundle.uninitialized || bundle.job?.errorCode==='SBA_UPDATE_FENCED'){
     const entry=fallbackEntry!==undefined?fallbackEntry:await vaultFor(env,owner).deploymentRecord(owner,taskId);requireSba(entry);
-    if(entry.supersededBy)return {bundle:null,publicState:{taskId,job:null,status:'superseded',supersededBy:entry.supersededBy,supersededAt:entry.supersededAt,runUrl:null}};
-    return {bundle:null,publicState:{taskId,job:null,status:'preparation-unconfirmed',errorCode:entry.preparation?.errorCode??'DEPLOYMENT_PREPARATION_UNCONFIRMED',preparation:entry.preparation?{phase:entry.preparation.phase,resources:entry.preparation.resources}:null,message:'任务准备未确认，可能存在目标占用或持久状态故障。不要通过新建任务重试。',runUrl:null}};
+    if(entry.supersededBy)return {bundle:null,publicState:{taskId,job:null,status:'superseded',supersededBy:entry.supersededBy,supersededAt:entry.supersededAt,runUrl:null,
+      ...(bundle.attempts?.length ? {attempts:bundle.attempts} : {})}};
+    if(bundle.uninitialized)return {bundle:null,publicState:{taskId,job:null,status:'preparation-unconfirmed',errorCode:entry.preparation?.errorCode??'DEPLOYMENT_PREPARATION_UNCONFIRMED',preparation:entry.preparation?{phase:entry.preparation.phase,resources:entry.preparation.resources}:null,message:'任务准备未确认，可能存在目标占用或持久状态故障。不要通过新建任务重试。',runUrl:null}};
   }
   const policy=bundle.record.plan.policy;
   if(reconcile){

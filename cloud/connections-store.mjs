@@ -50,7 +50,7 @@ function instanceRecords(sql, instanceId, headOnly = false) {
 
 export class ConnectionVault extends DurableObject {
   ssh(owner, operation, input) { return sshAction(this, owner, operation, input); }
-  armSsh(owner) { return armSsh(this, owner); }
+  armSsh(owner, collecting) { return armSsh(this, owner, collecting); }
   executeQueuedSsh(owner) { checkSshTarget(this, owner); return runSshJob(this); }
   async alarm() {
     const timer = fireSshTimer(this);

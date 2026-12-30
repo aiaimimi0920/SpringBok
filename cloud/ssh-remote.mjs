@@ -1,4 +1,5 @@
 import { bodyLimitProgram } from './ssh-body-limits.mjs';
+import { backgroundProgram } from './ssh-background.mjs';
 
 import { gatewayProbe, publicOriginProbe, storageProbe } from './ssh-probes.mjs';
 export { gatewayProbe, publicOriginProbe, storageProbe };
@@ -476,12 +477,6 @@ def locked_run():
     finally:
         os.close(fd)
 
-try:
-    print(json.dumps(locked_run()))
-except Exception:
-    failure = dict(status='unconfirmed' if started else 'unstarted',code=code)
-    if mode == 'apply' and started:
-        failure.update(taskId=plan['taskId'], instance=instance, image=plan['image'])
-    print(json.dumps(failure))
+${backgroundProgram}
 `;
 export const remoteCommand = `/usr/bin/python3 -I -c '${remoteProgram.replaceAll("'", "'\\''")}'`;

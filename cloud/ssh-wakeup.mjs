@@ -7,13 +7,13 @@ const timerId = (env, owner) => env.CONNECTIONS.idFromName(`ssh-wake/v1/${ownerI
 const vaultId = (env, owner) => env.CONNECTIONS.idFromName(`connections/v1/${ownerId(owner)}`);
 const exists = (sql, table) => sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", table).toArray().length;
 
-export function scheduleSsh(vault, owner) {
+export function scheduleSsh(vault, owner, collecting = false) {
   const { env, ctx } = vault;
   need(ctx.id.toString() === vaultId(env, owner).toString());
-  return env.CONNECTIONS.get(timerId(env, owner)).armSsh(owner);
+  return env.CONNECTIONS.get(timerId(env, owner)).armSsh(owner, collecting);
 }
 
-export async function armSsh({ env, ctx }, owner) {
+export async function armSsh({ env, ctx }, owner, collecting) {
   need(ctx.id.toString() === timerId(env, owner).toString());
   const { storage } = ctx, { sql } = storage;
   sql.exec('CREATE TABLE IF NOT EXISTS ssh_wakeup (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL)');
@@ -21,8 +21,8 @@ export async function armSsh({ env, ctx }, owner) {
   need(sql.exec('SELECT owner FROM ssh_wakeup WHERE id=1').one().owner === owner);
   // Legacy vault ticks must never keep pushing a pending SSH alarm into the future.
   const scheduled = await storage.getAlarm();
-  if (scheduled !== null && scheduled > Date.now()) return scheduled;
-  const due = Date.now() + 1500;
+  const due = Date.now() + (collecting ? 15000 : 1500);
+  if (scheduled !== null && scheduled > Date.now() && scheduled <= due) return scheduled;
   await storage.setAlarm(due);
   return due;
 }

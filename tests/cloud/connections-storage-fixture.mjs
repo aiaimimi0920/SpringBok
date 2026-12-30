@@ -67,11 +67,21 @@ export class ConnectionVault extends Vault {
       if (plan.image !== null || !plan.release) throw new Error('ambiguous');
       return { status:'ready', image:plan.project === 'sb-malformed' ? 'latest' : 'sha256:'+'5'.repeat(64) };
     }
-    if (mode === 'apply') {
+    if (mode === 'collect') {
+      if (credentials !== undefined || files !== undefined) throw new Error('replayed inputs');
+      if (plan.project === 'sb-pending') return { status:'pending', taskId:plan.taskId };
+      if (plan.project === 'sb-lost') return { status:'unstarted',code:'SSH_CONNECT_FAILED' };
+      const result = this.simulate(host, key, { mode:'apply', plan });
+      return { status:'finished',taskId: plan.project === 'sb-unbound' ? crypto.randomUUID() : plan.taskId, result };
+    }
+    if (mode === 'dispatch') {
       if (plan.action === 'rotate-api' && (!credentials?.apiKey || Object.keys(credentials).length !== 1 || files !== null)) throw new Error('payload');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY)');
       this.ctx.storage.sql.exec('INSERT INTO calls VALUES(?)', plan.taskId);
-      if (plan.project === 'sb-lost') throw new Error('lost receipt');
+      if (['sb-lost','sb-disconnected'].includes(plan.project)) throw new Error('lost receipt');
+      return { status:'pending',taskId:plan.taskId };
+    }
+    if (mode === 'apply') {
       if (['sb-failed','sb-wrong','sb-injected','sb-timeout'].includes(plan.project) ||
           (plan.project === 'sb-original' && plan.action === 'update')) {
         const code = plan.project === 'sb-injected' ? 'private diagnostic' : plan.project === 'sb-timeout' ? 'COMPOSE_UNCONFIRMED' : 'COMPOSE_EXIT';
@@ -94,8 +104,12 @@ export class ConnectionVault extends Vault {
   }
   async runPush() {
     if (this.env.TEST_SSH !== 'yes') return this.alarm();
-    return this.executeQueuedSsh(this.ctx.storage.sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner);
+    const owner = this.ctx.storage.sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner;
+    await this.executeQueuedSsh(owner);
+    await this.executeQueuedSsh(owner);
   }
+  expirePush() { this.ctx.storage.sql.exec("UPDATE ssh_tasks SET created=1 WHERE status='executing'"); }
+  dispatchCount() { return this.ctx.storage.sql.exec('SELECT COUNT(*) AS n FROM calls').one().n; }
   alarmAt() { return this.ctx.storage.getAlarm(); }
   fireAlarm() { return this.alarm(); }
   queueSnapshot() { return this.ctx.storage.sql.exec('SELECT * FROM deployment_queue').toArray(); }

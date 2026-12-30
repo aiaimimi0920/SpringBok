@@ -358,6 +358,50 @@ with tempfile.TemporaryDirectory() as directory:
 `;
 
 const container = process.env.SSH_TEST_PYTHON_IMAGE;
+test('detached SSH job releases pipes before work ends, binds receipts and never spools secrets or replays', {
+  skip: process.platform !== 'linux',
+}, async () => {
+  const home = mkdtempSync(join(tmpdir(),'ssh-job-')), taskId = crypto.randomUUID();
+  const plan = { taskId, project:'sb-demo' }, secret = crypto.randomUUID();
+  const program = remoteProgram.replace('def locked_run():', String.raw`
+def run():
+    import time
+    if mode == 'apply':
+        with (home/'calls').open('a') as f: f.write('1')
+        for _ in range(500):
+            if (home/'release').exists(): break
+            time.sleep(0.01)
+        need((home/'release').exists())
+    else:
+        need(mode == 'reconcile' and not (home/'drift').exists())
+    return dict(status='healthy')
+def locked_run():`);
+  const invoke = (mode, patch={}) => {
+    const result = spawnSync('python3',['-I','-c',program],{encoding:'utf8',timeout:2500,env:{HOME:home},
+      input:JSON.stringify({ mode,plan:{...plan,...patch},...(mode==='dispatch'?{credentials:secret}:{}) })});
+    assert.equal(result.status,0,result.stderr); return JSON.parse(result.stdout);
+  };
+  assert.equal(invoke('collect').status,'unavailable');
+  assert.equal(invoke('dispatch').status,'pending');
+  assert.equal(invoke('collect').status,'pending');
+  assert.equal(invoke('dispatch',{project:'sb-other'}).status,'unavailable');
+  writeFileSync(join(home,'release'),'1');
+  let reply;
+  for (let i=0;i<20;i++) {
+    reply=invoke('collect'); if(reply.status==='finished') break;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  assert.deepEqual(reply,{status:'finished',taskId,result:{status:'healthy'}});
+  assert.equal(invoke('dispatch').status,'pending');
+  assert.equal(readFileSync(join(home,'calls'),'utf8'),'1');
+  const directory = join(home,'.springbok-job-'+taskId);
+  for(const name of ['binding','result']) assert.ok(!readFileSync(join(directory,name),'utf8').includes(secret));
+  writeFileSync(join(home,'drift'),'1');
+  assert.equal(invoke('collect').status,'unavailable');
+  writeFileSync(join(directory,'result'),'{');
+  assert.equal(invoke('collect').status,'unavailable');
+});
+
 test('SSH remote ownership, conflict, interrupted preparation, install and guarded updates', {
   skip: process.platform !== 'linux' && !container,
 }, async () => {

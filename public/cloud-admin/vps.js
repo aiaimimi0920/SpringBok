@@ -1,6 +1,6 @@
 const actions = { verify: '核验镜像', deploy: '首次部署', update: '更新镜像' };
 const statuses = { queued: '排队中', claimed: '已领取', healthy: '容器健康', rejected: '未执行或核验失败',
-  expired: '已过期', cancelled: '已撤回', unknown: '结果未知，已阻止后续任务' };
+  expired: '已过期', cancelled: '已撤回', aborted: '已核实原状并终止', unknown: '结果未知，已阻止后续任务' };
 function element(tag, text = '') {
   const el = document.createElement(tag); el.textContent = text; return el;
 }
@@ -85,13 +85,25 @@ export function vpsView(server, parent, session) {
       const { requestId } = last.input.request;
       content.append(button('撤回任务', () => mutate('/cancel', { requestId, revision }, requestId)));
     }
-    if (!last || ['healthy', 'cancelled', 'rejected', 'expired'].includes(last.status)) {
-      if (jobs.length >= 100) content.append(element('p', '任务记录已达上限'));
-      else if (targets.length) form(result);
+    if (last?.status === 'unknown' && ['COMPOSE_EXIT', 'POSTCHECK_FAILED'].includes(last.receipt?.code)) {
+      const { requestId } = last.input.request;
+      if (last.resolution?.expiresAt > Date.now()) content.append(element('p', `等待节点核实 · ${new Date(last.resolution.expiresAt).toLocaleTimeString()} 到期`));
+      else content.append(button('核实原状并终止', () => {
+        const cancel = button('取消', () => perform(load));
+        const confirm = button('确认核实并终止', () => mutate('/authorize-abort', { requestId, revision }, requestId));
+        confirm.className = 'danger';
+        content.replaceChildren(element('strong', server.name), element('p', summary(last.input.request)), element('p', requestId),
+          element('p', '两分钟内节点核实原状后将解除阻止，不会回滚数据。'), cancel, confirm);
+        cancel.focus();
+      }));
+    }
+    if (!last || ['healthy', 'cancelled', 'rejected', 'expired', 'aborted'].includes(last.status)) {
+      if (targets.length) form(result);
       else content.append(element('p', '暂无在线部署目标'));
     }
-    for (const { status, input, queuedAt } of jobs.slice().reverse()) {
-      const row = element('p', `${statuses[status] ?? '未知'} · ${new Date(queuedAt).toLocaleString()} · ${summary(input.request)} · ${input.request.requestId}`);
+    for (const { status, input, queuedAt, receipt } of jobs.slice().reverse()) {
+      const diagnostic = receipt?.code ? ` · ${receipt.code}` : '';
+      const row = element('p', `${statuses[status] ?? '未知'}${diagnostic} · ${new Date(queuedAt).toLocaleString()} · ${summary(input.request)} · ${input.request.requestId}`);
       if (status === 'unknown' || status === 'rejected') row.dataset.tone = 'error';
       content.append(row);
     }

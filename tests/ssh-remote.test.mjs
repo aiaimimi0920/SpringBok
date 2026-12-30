@@ -191,6 +191,8 @@ def fake(argv, **opts):
         if pull_fail: raise subprocess.CalledProcessError(1,argv)
         cache[target] = [] if wrong_pull else [target.removeprefix('docker.io/library/')]
     elif args[0] == 'compose':
+        if failure == 'compose': raise subprocess.CalledProcessError(1,argv,stderr='sensitive error')
+        if failure == 'timeout': raise subprocess.TimeoutExpired(argv,1)
         changes.append(args)
         assert '--no-build' in args and '--wait' in args and 'never' in args
         base = opts['cwd']
@@ -226,6 +228,8 @@ def run(mode,expected,credentials=None):
     if expected == 'healthy' and plan['action'] == 'set-public-base-url': assert result['publicBaseUrlReady'] is True
     if expected == 'healthy' and plan['action'] == 'set-request-body-limits': assert result['responsesMiB'] == plan['responsesMiB']
     assert all(c*32 not in output.getvalue() for c in 'xyz')
+    assert 'sensitive error' not in output.getvalue()
+    return result
 with tempfile.TemporaryDirectory() as directory:
     os.environ['HOME'] = directory
     first = str(uuid.uuid4())
@@ -240,17 +244,17 @@ with tempfile.TemporaryDirectory() as directory:
     plan=initial
     for conflict in ('volume','network'): run('apply','unstarted')
     conflict = None
-    pull_fail=True; run('apply','unstarted'); pull_fail=False
+    pull_fail=True; assert run('apply','unstarted')['code']=='IMAGE_PULL_FAILED'; pull_fail=False
     target=profile['repository']+'@'+plan['image']
     assert pulls == [target]
     wrong_pull=True; run('apply','unstarted'); wrong_pull=False
     cache[target]=['ghcr.io/other/repo@'+plan['image']]; run('apply','unstarted')
     assert pulls == [target,target]
     cache[target]=[target]; pulls.clear()
-    platform='linux/arm64'; run('apply','unstarted'); platform='linux/amd64'
+    platform='linux/arm64'; assert run('apply','unstarted')['code']=='ARCH_MISMATCH'; platform='linux/amd64'
     assert not root.exists() and not changes
     with patch('os.path.lexists',return_value=True): run('apply','unstarted')
-    run('inspect','ready'); run('apply','healthy'); run('apply','unstarted'); run('reconcile','healthy')
+    run('inspect','ready'); run('apply','healthy'); run('apply','unstarted'); run('reconcile','healthy'); run('abort','unstarted')
     assert pulls == list(profile['dependencies'].values())
     assert len(changes)==1 and (root/'.env').stat().st_mode & 0o777 == 0o600
     env = (root/'.env').read_text(); assert 'GATEWAY_BIND_HOST=127.0.0.1' in env
@@ -269,6 +273,16 @@ with tempfile.TemporaryDirectory() as directory:
     plan.update(image='sha256:'+'2'*64,release=dict(release,commit='b'*40)); run('apply','unstarted')
     assert not pulls and len(changes)==1 and not (root/(plan['taskId']+'.started')).exists()
     plan['release']=release
+    failure='timeout'; assert run('apply','unconfirmed')['code']=='COMPOSE_UNCONFIRMED'
+    plan['taskId']=str(uuid.uuid4())
+    failure='compose'; assert run('apply','unconfirmed')['code']=='COMPOSE_EXIT'; failure=None
+    assert run('abort','baseline')['image']==plan['previous']
+    import fcntl
+    fd=os.open(directory,os.O_DIRECTORY); fcntl.flock(fd,fcntl.LOCK_EX)
+    run('abort','unstarted'); os.close(fd)
+    containers['gateway']['State']['Running']=False; run('abort','unstarted'); containers['gateway']['State']['Running']=True
+    assert len(changes)==1 and not pulls
+    plan['taskId']=str(uuid.uuid4())
     run('apply','healthy'); run('reconcile','healthy')
     assert not pulls
     assert len(changes)==2 and (root/'.env').read_text()==env

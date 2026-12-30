@@ -16,7 +16,7 @@ async function admin(f, node, op = '', body, status = 200, extra = {}) {
   assert.equal(response.status, status, response.text); return response.json();
 }
 async function machine(f, c, body = poll, status = 200, headers = {}) {
-  const path = `/node/v2/vps/execute/${c.ownerId}/${c.nodeId}/${c.enrollmentId}/${body.target ? 'poll' : 'report'}`;
+  const path = `/node/v2/vps/execute/${c.ownerId}/${c.nodeId}/${c.enrollmentId}/${body.target ? 'poll' : body.protocolVersion ? 'report' : 'resolution'}`;
   const response = await f.call(path, { token: null, body, headers: { authorization: `Bearer ${c.token}`, ...headers } });
   assert.equal(response.status, status, response.text); return response.json().result;
 }
@@ -48,6 +48,60 @@ test('VPS is independently gated, requires active enrolled owner and execute, re
   await machine(f, c, { ...poll, target: { ...target, specDigest: previous } });
   await admin(f, node, '/submit', p, 409);
   assert.equal((await admin(f, node)).result.jobs.length, 0);
+});
+
+test('VPS abort requires an authorized, exact authenticated node response; lost replies are idempotent', async t => {
+  const f = await adminFixture(flags); t.after(() => f.close());
+  const node = await heartbeatNode(f), c = node.roles.execute;
+  await machine(f, c);
+  const p = await admin(f, node, '/preview', request(1)); await admin(f, node, '/submit', p);
+  const { input } = await machine(f, c);
+  const ref = { requestId: input.request.requestId, planDigest: input.planDigest };
+  const report = { ...ref, protocolVersion: 2, outcome: 'unknown', image: null, code: 'COMPOSE_EXIT' };
+  await machine(f, c, { ...report, code: 'sensitive stderr' }, 409);
+  await machine(f, c, report);
+  const inspect = { ...ref, revision: null };
+  assert.equal((await machine(f, c, inspect)).status, 'unknown');
+  const body = { requestId: ref.requestId, revision: (await admin(f, node)).result.revision };
+  await admin(f, node, '/authorize-abort', body, 403, { headers: {} });
+  await admin(f, node, '/authorize-abort', body); await admin(f, node, '/authorize-abort', body, 409);
+  await f.restart();
+  const { revision, status } = await machine(f, c, inspect);
+  assert.equal(status, 'inspect'); assert.equal((await machine(f, c)).status, 'unknown');
+  await machine(f, node.roles.observe, { ...ref, revision }, 409);
+  await machine(f, c, { ...ref, revision: revision - 1 }, 409);
+  await machine(f, c, { ...ref, revision, planDigest: image }, 409);
+  assert.equal((await machine(f, c, { ...ref, revision })).status, 'aborted');
+  assert.equal((await machine(f, c, inspect)).status, 'aborted');
+  const last = (await admin(f, node)).result.jobs.at(-1);
+  assert.deepEqual(last.receipt, report); assert.ok(last.resolution.resolvedAt);
+  assert.equal((await machine(f, c)).status, 'idle');
+});
+
+test('VPS rolls over 100 jobs but retains archived IDs, receipts and replay fences across restarts', async t => {
+  const f = await adminFixture(flags); t.after(() => f.close());
+  const node = await heartbeatNode(f), c = node.roles.execute;
+  const ns = await f.mf.getDurableObjectNamespace('NODES');
+  const { nodeMailboxName } = await import('../../cloud/node-protocol.mjs');
+  const stub = ns.get(ns.idFromName(nodeMailboxName(node.context)));
+  await machine(f, c);
+  const p = await admin(f, node, '/preview', request(1)); await admin(f, node, '/submit', p);
+  await machine(f, c);
+  const first = { protocolVersion: 2, requestId: p.input.request.requestId, planDigest: p.input.planDigest, outcome: 'healthy', image };
+  await machine(f, c, first);
+  let revision = (await admin(f, node)).result.revision;
+  for (let i = 1; i <= 100; i++) {
+    const input = { ...p.input, request: request(revision++) };
+    await stub.adminVps(node.context, 'submit', input);
+    await stub.adminVps(node.context, 'cancel', { requestId: input.request.requestId, revision: revision++ });
+  }
+  await f.restart();
+  const state = (await admin(f, node)).result;
+  assert.equal(state.jobs.length, 51); assert.equal(state.revision, revision);
+  assert.equal((await machine(f, c, first)).status, 'healthy');
+  await machine(f, c, { ...first, outcome: 'unknown', image: null }, 409);
+  await admin(f, node, '/preview', { ...request(revision), requestId: first.requestId }, 409);
+  assert.equal((await machine(f, c)).status, 'idle');
 });
 
 test('VPS confirmed queue, one claim, exact idempotent receipt, cancel before claim and durable unknown fence', async t => {

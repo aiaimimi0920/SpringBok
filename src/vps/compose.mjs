@@ -32,11 +32,13 @@ export function loadTarget(file) {
 }
 
 // Only the trusted local project supplies Compose files. Never forward CLI output (config contains secrets).
+class DockerExit extends Error {}
 function docker(args, cwd, input, timeout = 15_000) {
   const result = spawnSync('/usr/bin/docker', ['--host', 'unix:///var/run/docker.sock', ...args], { cwd, input, timeout, killSignal: 'SIGKILL',
     env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME }, encoding: 'utf8', maxBuffer: 1024 * 1024,
     stdio: ['pipe', 'pipe', 'ignore'], shell: false });
-  checkVps(!result.error && result.status === 0 && !result.signal);
+  checkVps(!result.error && !result.signal && Number.isInteger(result.status) && result.status >= 0);
+  if (result.status !== 0) throw new DockerExit();
   return result.stdout.trim();
 }
 
@@ -86,7 +88,29 @@ function matches(run, current, image) {
 }
 
 export function executeCompose(local, value, invoke = docker, reload = () => local, expiresAt = Infinity) {
-  let started = false;
+  return composeResult(local, value, invoke, reload, expiresAt).outcome;
+}
+
+// Called only under the original journal lock. Never pull, start or repair a container here.
+export function baselineRestored(local, request, invoke = docker) {
+  const { target, directory, profile } = local;
+  checkVps(same(target, request.target) && ['deploy', 'update'].includes(request.action));
+  const { project, service, repository } = target;
+  const image = `${repository}@${request.previous ?? request.image}`;
+  const override = JSON.stringify({ services: { [service]: { image } } });
+  const config = JSON.parse(invoke(['compose', '-p', project, '-f', local.composeFile, '-f', '-', 'config', '--format', 'json'], directory, override));
+  validateConfig(config, local, image);
+  const run = args => invoke(args, directory);
+  for (const dependency of profile.dependencies) checkVps(runtime(run, project, dependency)?.healthy);
+  const current = runtime(run, project, service);
+  if (request.action === 'deploy') return current === null;
+  if (!current?.healthy || !matches(run, current, image)) return false;
+  checkBindings(run, current.id, config, service);
+  return true;
+}
+
+export function composeResult(local, value, invoke = docker, reload = () => local, expiresAt = Infinity) {
+  let started = false, code = 'PREFLIGHT_FAILED';
   try {
     const request = selection(value), { directory, target } = local;
     checkVps(same(target, request.target));
@@ -96,11 +120,15 @@ export function executeCompose(local, value, invoke = docker, reload = () => loc
     const compose = (args, timeout) => invoke(['compose', '-p', project, '-f', local.composeFile, '-f', '-', ...args], directory, override, timeout);
     let baseline;
     function inspect() {
+      if (!started) code = 'BASELINE_CHANGED';
       const live = reload(); checkVps(live.directory === directory && same(live.target, target));
+      if (!started) code = 'CONFIG_INVALID';
       const config = JSON.parse(compose(['config', '--format', 'json']));
       validateConfig(config, local, image);
       baseline ??= config; checkVps(same(baseline, config));
+      if (!started) code = 'DEPENDENCY_UNHEALTHY';
       for (const dependency of local.profile.dependencies) checkVps(runtime(run, project, dependency)?.healthy);
+      if (!started) code = 'BASELINE_CHANGED';
       const current = runtime(run, project, service);
       if (current) checkBindings(run, current.id, config, service);
       return current;
@@ -110,13 +138,18 @@ export function executeCompose(local, value, invoke = docker, reload = () => loc
       if (request.action === 'deploy') checkVps(before === null);
       else checkVps(before && matches(run, before, `${repository}@${request.previous}`));
       checkVps(Date.now() < expiresAt);
+      code = 'IMAGE_PULL_FAILED';
       invoke(['pull', '--quiet', image], directory, undefined, 240_000);
       checkVps(same(inspect(), before) && Date.now() + 210_000 < expiresAt);
-      started = true;
+      started = true; code = 'COMPOSE_UNCONFIRMED';
       compose(['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180', service], 210_000);
     }
+    code = started ? 'POSTCHECK_FAILED' : 'VERIFY_FAILED';
     const current = request.action === 'verify' ? before : inspect();
     checkVps(current?.healthy && matches(run, current, image));
-    return 'healthy';
-  } catch { return started ? 'unknown' : 'rejected'; }
+    return { outcome: 'healthy' };
+  } catch (error) {
+    if (code === 'COMPOSE_UNCONFIRMED' && error instanceof DockerExit) code = 'COMPOSE_EXIT';
+    return { outcome: started ? 'unknown' : 'rejected', code };
+  }
 }

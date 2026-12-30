@@ -29,6 +29,25 @@ try {
   await click('预览任务'); await click('确认提交'); await region.getByText(/排队中/).waitFor();
   await click('撤回任务'); await region.getByText(/已撤回/).waitFor();
   assert.equal(b.requests.filter(r => r.path.endsWith('/vps/submit')).length, 1);
+  await region.getByLabel('操作', { exact: true }).selectOption('deploy');
+  await click('预览任务'); await click('确认提交'); await region.getByText(/排队中/).waitFor();
+  const execute = async (op, body) => {
+    const response = await f.call(`/node/v2/vps/execute/${c.ownerId}/${c.nodeId}/${c.enrollmentId}/${op}`, {
+      token: null, body, headers: { authorization: `Bearer ${c.token}` },
+    });
+    assert.equal(response.status, 200, response.text); return response.json().result;
+  };
+  const { input } = await execute('poll', { protocolVersion: 2, target });
+  const ref = { requestId: input.request.requestId, planDigest: input.planDigest };
+  await execute('report', { ...ref, protocolVersion: 2, outcome: 'unknown', image: null, code: 'COMPOSE_EXIT' });
+  await click('刷新 VPS'); await region.getByText(/COMPOSE_EXIT/).waitFor();
+  await click('核实原状并终止'); assert.ok(await fits()); await page.keyboard.press('Enter');
+  await click('核实原状并终止'); assert.ok(!b.requests.some(r => r.path.endsWith('/authorize-abort')));
+  await click('确认核实并终止'); await region.getByText(/等待节点核实/).waitFor();
+  const { revision } = await execute('resolution', { ...ref, revision: null });
+  await execute('resolution', { ...ref, revision });
+  await click('刷新 VPS'); await region.getByText(/已核实原状并终止/).waitFor();
+  assert.ok(await region.getByText('预览任务').isEnabled());
   await page.goto('https://admin.example.invalid/settings');
   const ssh = page.locator('#ssh-panel');
   const press = name => ssh.getByRole('button',{name,exact:true}).click();
@@ -132,6 +151,15 @@ try {
   await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/配置请求体上限 · 128 MiB · 容器健康/).waitFor();
   const submitted=b.requests.filter(r => r.path.endsWith('/ssh/submit')).at(-1).body;
   assert.equal(submitted.plan.responsesMiB,128); assert.equal(submitted.credentials,null);
+  await press('新建 VPS 服务'); await ssh.getByLabel('Compose 项目').fill('sb-failed');
+  await ssh.getByLabel('镜像摘要 SHA256').fill(digests[0]); await press('预览 SSH 部署');
+  await ssh.getByLabel(/管理令牌/).fill(crypto.randomUUID()); await ssh.getByLabel(/API 密钥/).fill(crypto.randomUUID());
+  await press('确认 SSH 部署'); await ssh.getByText(/已排队|COMPOSE_EXIT/).waitFor();
+  await vault.runPush(); await press('刷新 SSH'); await ssh.getByText(/COMPOSE_EXIT/).waitFor();
+  await press('核实原状并终止'); await page.keyboard.press('Enter'); await press('核实原状并终止');
+  assert.ok(!b.requests.some(r => r.path.endsWith('/ssh/abort')));
+  await press('确认核实并终止'); await ssh.getByText(/已核实原状并终止/).waitFor();
+  assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,8);
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

@@ -81,7 +81,11 @@ Gateway 新安装固定使用本地对象存储 `/data/objects`（位于独立�
 
 ### 推送失败与验证
 
-同一管理员一次执行一个推送。控制面在 SQLite 记录写入意图后才执行；SSH 断开、回执异常或写入未确认时保留 `unknown` 并阻止该项目继续写入。超过 15 分钟的中断任务可手动选择“核对原任务”。核对只接受原任务的完成文件和匹配的现场状态，绝不重新部署。没有可靠回执、首次启动部分失败或主机发生漂移时保留现场，人工排查；不自动清理或强行解锁。只在确认写入前失败时才显示未执行，镜像缓存可能已经下载。禁用入口不是撤销已开始的写入。
+同一管理员一次执行一个推送。控制面在 SQLite 记录写入意图后才执行；SSH 断开、回执异常或写入未确认时保留 `unknown` 并阻止该项目继续写入。超过 15 分钟的中断任务可手动选择“核对原任务”。核对只接受原任务的完成文件和匹配的现场状态，绝不重新部署。只在确认写入前失败时才显示未执行，镜像缓存可能已经下载。禁用入口不是撤销已开始的写入。
+
+故障码仅标识已知阶段，例如 `SSH_CONNECT_FAILED`、`PORT_BIND_FAILED`、`ENV_CHECKSUM_DRIFT`、`ARCH_MISMATCH`、`IMAGE_PULL_FAILED`。不返回命令原文、环境或 stderr；拉取失败不等于密码错误。
+
+仅当首装、更新或镜像回滚收到了与任务绑定的 `COMPOSE_EXIT`（命令已非零退出）或 `POSTCHECK_FAILED`（完成后核验失败），登录管理员才能选择“核实原状并终止”。`POST /api/admin/ssh/abort` 绑定 `taskId` 与当前连接 `revision`，要求同源和 CSRF。远端与部署共用互斥锁，不能有该任务的完成文件。首装须已无项目目录、容器、网络或卷，且端口可绑定；已有实例必须保留开始标记，原健康回执、容器 ID、镜像、配置和现场一致。复核通过才记 `aborted` 并解除阻止。此操作不清理、不恢复数据，也不证明业务成功。断线、超时、旧任务缺证、换钥、现场漂移或残留均不得据此解锁。
 
 锁定的 SSH 客户端 `@workeryard/undershell` 仍为实验版本；生产启用前需另行评估依赖、主机密钥算法、Worker 限额、出站连通性和备份恢复。开发验证：`node --test tests/cloud/vps.test.mjs tests/ssh-iap.test.mjs tests/ssh-remote.test.mjs`、`node tests/browser/vps.mjs`。可选 `node tests/cloud/ssh-loopback.mjs` 需要本地 Python 和 Paramiko，覆盖直连与模拟 IAP 的回环 SSH；`GATEWAY_DEPLOY_DIR` 指向受信 Gateway 的 `deploy` 可核对跨仓文件并隔离渲染。模拟 Docker 和合成身份不证明生产部署成功。
 
@@ -149,11 +153,14 @@ node scripts/node-vps.mjs --credential /etc/springbok/execute.json --expected-or
 
 ## 回执与故障
 
-管理端使用 `/api/admin/nodes/{nodeId}/vps` 读取，`preview`、`submit`、`cancel` 子路径写入需同源与 CSRF。节点使用 `/node/v2/vps/execute/{ownerId}/{nodeId}/{enrollmentId}/poll` 和 `report`。节点 SQLite 邮箱保存最多 8 个目标和 100 条任务记录，不自动淘汰历史。单节点同时仅一个任务，排队 5 分钟后失效，只有排队中能撤回。关闭开关不会中止已领取的进程。
+管理端使用 `/api/admin/nodes/{nodeId}/vps` 读取，`preview`、`submit`、`cancel`、`authorize-abort` 子路径写入需管理员同源会话与 CSRF。节点使用 `/node/v2/vps/execute/{ownerId}/{nodeId}/{enrollmentId}/poll`、`report` 和 `resolution`。单节点同时仅一个任务，排队 5 分钟后失效，只有排队中能撤回。关闭开关不会中止已领取的进程。
+
+节点 SQLite 邮箱保存最多 8 个目标。任务列表达到 100 条时，下次有效提交会在同一事务内归档最早 50 条终态记录；旧请求编号仍参与幂等核对。Linux 节点本地日志达到 300 个事件且没有待确认或未知任务时，按完整任务归档到同目录 `vps-<requestId>.json`，保留约 150 个近期事件、摘要链锚点和版本高水位。归档不是删除，存储仍随使用增长。备份和恢复须包含整个日志目录。先升级控制面，再升级节点；旧回执仍可读取，旧节点不能读取新归档格式。
 
 - `healthy` 是节点报告的容器健康与摘要匹配，不证明公网、身份验证、上游或迁移成功。`rejected` 表示未进入容器变更或只读核验未通过，可能已拉取镜像。
 - 领取只交付一次。15 分钟未确认、启动后失败、或本机只存有开始记录而没有结果时进入 `unknown`，阻止该节点继续部署。保留原任务、锁和日志，人工核对实际状态；本版没有自动解锁、强制重派或跨节点故障转移。不得通过删除日志绕过保护。
-- 网络中断时先刷新原任务；节点重开只补报持久化回执，不重复执行。退出码 1 表示步骤未确认，2 表示拒绝或未知。若进程异常终止遗留独占锁，需先人工查明进程和容器状态。
+- 仅当写入回执含 `COMPOSE_EXIT` 或 `POSTCHECK_FAILED`，管理员可以对最新请求的 `requestId`、`revision` 授权两分钟内核实原状。原节点以 execute 凭据、请求编号与 `planDigest` 领取核实版本；在独占锁内重读策略、配置和依赖，确认首次部署的服务容器不存在，或更新前的镜像、健康、挂载与端口匹配，再回传版本。控制面保留原回执，记为 `aborted`；节点收到确认才解除本地阻止。超时、无结果、证据不足或 `COMPOSE_UNCONFIRMED` 不放行。
+- 网络中断时先刷新原任务；节点重开只补报持久化回执或核对收尾，不重复部署。退出码 1 表示步骤未确认，2 表示拒绝、未知或核实终止。若进程异常终止遗留独占锁，需先人工查明进程和容器状态。
 
 ## 本地验证
 

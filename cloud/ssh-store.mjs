@@ -4,6 +4,7 @@ import { checkVps as need, same, digest } from './vps-contract.mjs';
 import { openToken, sealToken } from './connections-crypto.mjs';
 import { ensureFailures, initialize, hostRow, hosts, changeHost, unlock } from './ssh-connections.mjs';
 import { profiles, checkedFiles } from './ssh-profiles.mjs';
+import { boundProfile, readManifest, verifyManifest } from './ssh-manifest.mjs';
 import { executeSsh } from './ssh-client.mjs';
 import { scheduleSsh } from './ssh-wakeup.mjs';
 import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
@@ -30,7 +31,7 @@ export function validPublicOrigin(value) {
 }
 const row = (sql, id) => sql.exec('SELECT * FROM ssh_tasks WHERE id=?', id).toArray()[0];
 const busy = sql => sql.exec("SELECT * FROM ssh_tasks WHERE status IN ('queued','running','executing') LIMIT 1").toArray()[0];
-function select(sql, env, draft, preview = false) {
+function select(sql, env, draft, preview = false, manifest) {
   const versioned = Object.hasOwn(draft, 'release');
   const publicOrigin = publicOriginAction(draft.action);
   const body = bodyAction(draft.action);
@@ -45,13 +46,14 @@ function select(sql, env, draft, preview = false) {
   }
   need(isUuid(taskId) && typeof project === 'string' && /^sb-[a-z][a-z0-9-]{0,30}$/.test(project));
   need(Number.isInteger(port) && port >= 1024 && port <= 65535 && (versioned && preview ? image === null : digest(image)));
-  const host = hostRow(sql, connection), profile = profiles(env).find(p => p.id === app);
-  need(host.meta.status === 'ready' && profile && !row(sql, taskId));
+  const host = hostRow(sql, connection), config = profiles(env).find(p => p.id === app);
+  need(host.meta.status === 'ready' && config && !row(sql, taskId));
   const key = slot(draft);
   const last = sql.exec('SELECT id,status FROM ssh_tasks WHERE slot=? ORDER BY rowid DESC LIMIT 1', key).toArray()[0];
   need(!last || ![...active, 'unknown'].includes(last.status));
   const head = sql.exec("SELECT plan FROM ssh_tasks WHERE slot=? AND status='healthy' ORDER BY rowid DESC LIMIT 1", key).toArray()[0];
   const prior = head && JSON.parse(head.plan);
+  const profile = boundProfile(config, action, manifest, image, prior);
   if (!prior) need(action === 'install');
   else {
     need(port === prior.port && same(profile, prior.profile));
@@ -62,6 +64,7 @@ function select(sql, env, draft, preview = false) {
     else need(['verify','restart'].includes(action) && image === prior.image);
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
+    ...(manifest ? { manifest } : {}),
     ...(versioned ? { release: draft.release } : {}), ...(publicOrigin ? { publicBaseUrl: draft.publicBaseUrl } : {}),
     ...(body ? { responsesMiB: draft.responsesMiB } : {}),
     instance: prior?.instance ?? taskId, previous: prior?.image ?? null, head: prior?.taskId ?? null, latest: last?.id ?? null };
@@ -135,7 +138,15 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     return { releases, current };
   }
   if (op === 'preview') {
-    const plan = select(sql, vault.env, input, true);
+    let manifest;
+    if (Object.hasOwn(input,'commit')) {
+      const { commit,...draft } = input;
+      need(draft.image === null && ['install','update'].includes(draft.action));
+      const config = profiles(vault.env).find(p=>p.id === draft.app);
+      manifest = await readManifest(config,commit);
+      input = { ...draft, image:manifest.image };
+    }
+    const plan = select(sql, vault.env, input, true, manifest);
     if (plan.release) {
       await verifyRelease(plan.release);
       need(same(select(sql, vault.env, input, true), plan));
@@ -144,7 +155,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const mode = plan.release ? 'resolve' : 'inspect';
     const result = await execute(host.meta, await unlock(vault, owner, host), { mode, plan });
     if (result.status === 'unstarted') return { errorCode: rejection(result) };
-    need(result.status === 'ready' && same(select(sql, vault.env, input, true), plan));
+    need(result.status === 'ready' && same(select(sql, vault.env, input, true, manifest), plan));
     return plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
   }
   if (op === 'submit') {
@@ -162,7 +173,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     vault.ctx.storage.transactionSync(() => {
       const prior = row(sql, plan.taskId);
       if (prior) { need(same(JSON.parse(prior.plan), plan)); return; }
-      need(!busy(sql) && Date.now() < due && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan)), plan));
+      need(!busy(sql) && Date.now() < due && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan), false, plan.manifest), plan));
       sql.exec('INSERT INTO ssh_tasks VALUES(?,?,?,?,?,?)', plan.taskId, slot(plan), JSON.stringify(plan), 'queued', Date.now(), sealed);
     });
     return { taskId: plan.taskId, status: row(sql, plan.taskId).status };
@@ -264,8 +275,8 @@ export async function runSshJob(vault, execute = executeSsh, fetchFiles = checke
     initialize(vault, owner);
     const plan = JSON.parse(task.plan), host = hostRow(sql, plan.connection);
     need(Date.now() - task.created < 120000 && task.id === plan.taskId && task.slot === slot(plan) &&
-      same(profiles(vault.env).find(p => p.id === plan.profile.id), plan.profile) &&
       host.meta.status === 'ready' && host.meta.revision === plan.revision);
+    await verifyManifest(profiles(vault.env).find(p => p.id === plan.profile.id), plan);
     const key = await unlock(vault, owner, host);
     const credentials = JSON.parse(await openToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, taskBinding(plan), task.sealed));
     validateSecrets(plan, credentials);

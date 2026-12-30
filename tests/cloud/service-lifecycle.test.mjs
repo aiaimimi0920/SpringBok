@@ -71,7 +71,7 @@ test('directory upstream commit and blob failures are rejected rather than class
   } finally { await f.close(); }
 });
 test('same instance updates using SBA update, original configuration/resources and exact receipt; restart retains both versions', async () => {
-  const { f, github, service, input, state, submit, machine, receipt, api } = await serviceFixture();
+  const { f, github, service, input, state, submit, machine, receipt, api } = await serviceFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });
   try {
     const first = (await service('plan', { ...input, github, repository: 'owner/repo' })).json(); await submit(first);
     receipt(await (await machine()).json(), 'deployed-unverified');

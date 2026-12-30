@@ -1,5 +1,4 @@
 import { connectedStub, connectedTaskId } from './connected-store.mjs';
-import { serviceEntries } from './service-instance.mjs';
 import { exactSba, requireSba, canonicalSba, sbaDigest, sbaRequest, connectedSbaPolicy } from './sba-control.mjs';
 import { recoverSbaReceipt } from '../src/sba/artifact.mjs';
 import { createGithubExecutor } from '../src/sba/github.mjs';
@@ -20,7 +19,7 @@ export async function serviceRepairDraft(vault, owner, input) {
   exactSba(input, ['action', 'instanceId', 'previousTaskId', 'sourceSha', 'repairId']);
   requireSba(repairEnabled(vault.env) && input.action === 'repair');
   connectedTaskId(input.instanceId); connectedTaskId(input.previousTaskId);
-  const entries = serviceEntries(await vault.deploymentIndex(owner), input.instanceId);
+  const entries = vault.instanceEntries(owner, input.instanceId, true);
   requireSba(entries.length && entries[0].taskId === input.previousTaskId);
   const parent = connectedStub(vault.env, input.previousTaskId), { plan: old } = await parent.bootstrap(owner), job = await parent.inspect(owner);
   requireSba((old.operation?.instanceId ?? input.previousTaskId) === input.instanceId && repairableJob(old, job));

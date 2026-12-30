@@ -12,7 +12,7 @@ import { resourceCapacity } from './resource-capacity.mjs';
 import { deploymentInput, deploymentConfiguration, connectionReference, deploymentAccountIds } from './deployment-contract.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaDigest, requireSba, requirePlan, sbaRequest } from './sba-control.mjs';
 import { applicationRepository, readApplication, serviceCatalog } from './service-catalog.mjs';
-import { serviceSummary, serviceEntries, serviceId, updateOperation } from './service-instance.mjs';
+import { serviceSummary, serviceId, updateOperation } from './service-instance.mjs';
 import { connectedTaskId } from './connected-store.mjs';
 import { connectBrand, inventory, useRepository } from './brand-resources.mjs';
 import { usageOperation, saveResourceBudget } from './resource-budgets.mjs';
@@ -31,12 +31,15 @@ import { retirementIndex, retirementRecord, retirementPlan, retireService, asser
 import { serviceObservation, observationPlan, recordObservation } from './service-observation.mjs';
 import { supersessionInput, checkSupersession, finishSupersession } from './update-supersession.mjs';
 
-// Keep legacy rows (no service summary) keyed by task. SQLite still scans the records,
-// but no unrelated plan, credentials metadata or preparation intent crosses the RPC boundary.
+// Legacy rows use their task ID. Invalid JSON gets a separate indexed sentinel, never an
+// apparent absence: the index can be built over old data without bypassing corruption checks.
+const instanceKey = "CASE WHEN json_valid(record) THEN COALESCE(json_extract(record,'$.service.id'),task) END";
+export const instanceQuery = `SELECT task,record FROM connection_deployments
+  WHERE ${instanceKey}=? ORDER BY rowid DESC LIMIT ?`;
 function instanceRecords(sql, instanceId, headOnly = false) {
   connectedTaskId(instanceId);
-  const rows = sql.exec(`SELECT task,record FROM connection_deployments
-    WHERE COALESCE(json_extract(record,'$.service.id'),task)=? ORDER BY rowid DESC LIMIT ?`, instanceId, headOnly ? 1 : -1);
+  requireSba(!sql.exec(`SELECT 1 FROM connection_deployments WHERE ${instanceKey} IS NULL LIMIT 1`).toArray().length);
+  const rows = sql.exec(instanceQuery, instanceId, headOnly ? 1 : -1);
   return Array.from(rows, ({ task, record }) => {
     const entry = JSON.parse(record);
     requireSba(connectedTaskId(task) === entry?.taskId && serviceId(entry) === instanceId);
@@ -239,6 +242,13 @@ export class ConnectionVault extends DurableObject {
     this.resourceGuard(owner);const sql=this.ctx.storage.sql,tables=sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('connection_deployment_meta','connection_deployments')").toArray();
     if(!tables.length){sql.exec('CREATE TABLE connection_deployment_meta (version INTEGER PRIMARY KEY CHECK(version=1))');sql.exec('INSERT INTO connection_deployment_meta VALUES(1)');sql.exec('CREATE TABLE connection_deployments (task TEXT PRIMARY KEY,record TEXT NOT NULL)');}
     else requireSba(tables.length===2&&sql.exec('SELECT version FROM connection_deployment_meta').toArray().length===1);
+    sql.exec(`CREATE INDEX IF NOT EXISTS deployment_instance ON connection_deployments(${instanceKey})`);
+  }
+  instanceEntries(owner, instanceId, headOnly = false) {
+    return this.ctx.storage.transactionSync(() => {
+      this.deploymentGuard(owner);
+      return instanceRecords(this.ctx.storage.sql, instanceId, headOnly);
+    });
   }
   resourceCapacity() { return resourceCapacity(this.ctx.storage.sql); }
   async reserveDeployment(owner,taskId,plan,queued=false){
@@ -364,7 +374,7 @@ export class ConnectionVault extends DurableObject {
       // Absence and the fence are decided in the same transaction as reservation.
       // A prior reservation may already hold account claims; never erase or transfer it.
       requireSba(!sql.exec('SELECT task FROM connection_deployments WHERE task=?',identity.taskId).toArray().length);
-      const head=serviceEntries(sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r=>JSON.parse(r.record)),identity.instanceId)[0];
+      const head=instanceRecords(sql,identity.instanceId,true)[0];
       requireSba(head?.taskId===identity.previousTaskId);
       const prior=this.deploymentCancellation(owner,identity.taskId);
       if(prior){requireSba(sameCancellation(prior,identity));return prior;}

@@ -1,5 +1,5 @@
 import { connectedStub, accountStub, connectedTaskId } from './connected-store.mjs';
-import { serviceEntries, serviceSummary } from './service-instance.mjs';
+import { serviceSummary } from './service-instance.mjs';
 import { importedId } from './service-import.mjs';
 import { openToken } from './connections-crypto.mjs';
 import { requireSba, exactSba, sbaDigest } from './sba-control.mjs';
@@ -25,7 +25,7 @@ async function source(vault, owner, input) {
     return { instance: row.candidate.instance, revision: row.candidate.digest };
   }
   connectedTaskId(input.instanceId); connectedTaskId(input.previousTaskId);
-  const entries = serviceEntries(vault.deploymentIndex(owner), input.instanceId);
+  const entries = vault.instanceEntries(owner, input.instanceId, true);
   requireSba(entries[0]?.taskId === input.previousTaskId);
   const stub = connectedStub(vault.env, input.previousTaskId), { plan } = await stub.bootstrap(owner), job = await stub.inspect(owner);
   requireSba(!plan.previewOf && ['succeeded', 'deployed-unverified'].includes(job?.status) && job.result?.status === job.status);
@@ -71,7 +71,7 @@ export async function deleteService(vault, owner, input) {
   vault.ctx.storage.transactionSync(() => {
     const concurrent = deletionRecord(vault, owner, instanceId); requireSba(!concurrent);
     for (const ref of Object.values(fresh.connections)) vault.activeConnection(ref.id, ref.revision);
-    if (!importedId(instanceId)) requireSba(serviceEntries(vault.deploymentIndex(owner), instanceId)[0]?.taskId === previousTaskId);
+    if (!importedId(instanceId)) requireSba(vault.instanceEntries(owner, instanceId, true)[0]?.taskId === previousTaskId);
     save(vault, record);
   });
   try {

@@ -1,5 +1,4 @@
 import { connectedStub, connectedTaskId } from './connected-store.mjs';
-import { serviceEntries } from './service-instance.mjs';
 import { deploymentTargets, deploymentValue, optionalDomain } from './deployment-contract.mjs';
 import { exactSba, requireSba, requirePlan, canonicalSba, sbaDigest, sbaRequest, connectedSbaPolicy } from './sba-control.mjs';
 import { compareVersions } from '../src/sba/contract.mjs';
@@ -42,7 +41,7 @@ export function finalizePreview(plan) {
 }
 async function currentSource(vault, owner, input) {
   connectedTaskId(input.instanceId); connectedTaskId(input.previousTaskId);
-  const entries = serviceEntries(await vault.deploymentIndex(owner), input.instanceId);
+  const entries = vault.instanceEntries(owner, input.instanceId, true);
   requireSba(entries.length && entries[0].taskId === input.previousTaskId);
   const stub = connectedStub(vault.env, input.previousTaskId), { plan } = await stub.bootstrap(owner), job = await stub.inspect(owner);
   requireSba((plan.operation?.instanceId ?? input.previousTaskId) === input.instanceId && ['succeeded', 'deployed-unverified'].includes(job?.status) && job.result?.status === job.status);

@@ -56,6 +56,12 @@ test('service index projects one head per instance, preserving legacy identity a
     service: { id: ids[i % 2], action: i < 2 ? 'deploy' : 'update' }, preparation: { intent: 'private' } }));
   records.push({ taskId: legacy, createdAt: 257 });
   await vault.putCapacityRecords(owner, records.map(r => [r.taskId, JSON.stringify(r)]));
+  const plan = (await vault.instanceQueryPlan(ids[0])).join(' ');
+  assert.match(plan, /SEARCH connection_deployments USING INDEX deployment_instance/);
+  assert.doesNotMatch(plan, /SCAN |TEMP B-TREE/);
+  assert.deepEqual(await vault.instanceEntries(owner, ids[1], true), [records[255]]);
+  assert.deepEqual(await vault.instanceEntries(owner, legacy), [records[256]]);
+  await assert.rejects(vault.instanceEntries('f'.repeat(64), legacy));
   const { deployments } = await vault.serviceIndexData(owner);
   assert.deepEqual(deployments, records.slice(-3).reverse().map(({ taskId, createdAt, service = null }) => ({ taskId, createdAt, service })));
   assert.deepEqual((await vault.serviceLookup(owner, ids[0])).entries, records.filter(r => r.service?.id === ids[0]).reverse());
@@ -66,6 +72,8 @@ test('service index projects one head per instance, preserving legacy identity a
   await vault.mismatchTaskIdentity(records[255].taskId, legacy);
   await assert.rejects(vault.serviceIndexData(owner));
   await assert.rejects(vault.serviceLookup(owner, ids[1]));
+  await vault.putCapacityRecords(owner, [[nextTask(), '{']]);
+  await assert.rejects(vault.instanceEntries(owner, legacy, true), 'invalid JSON cannot be treated as an absent instance');
 });
 test('task summaries and exact reservation reads do not load the full deployment index', async t => {
   const { f, auth, session, preview, submit, api, state } = await connectedFixture({ TEST_DENY_FULL_TASK_INDEX: 'yes' });

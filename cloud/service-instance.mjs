@@ -5,7 +5,6 @@ import { deploymentTargets } from './deployment-contract.mjs';
 import { migrationEdges } from './domain-migration.mjs';
 
 export const serviceId = entry => entry.service?.id ?? entry.taskId;
-export const serviceEntries = (index, id) => index.filter(entry => serviceId(entry) === id);
 const identities = resources => Object.fromEntries(Object.entries(resources).map(([key, r]) => [key, { kind: r.kind, accountId: r.accountId, remoteId: r.remoteId, name: r.name }]));
 
 export function serviceSummary(taskId, plan) {
@@ -19,7 +18,7 @@ export function serviceSummary(taskId, plan) {
 
 export async function updateOperation(vault, owner, instance, plan, selectedDomains = null) {
   connectedTaskId(instance.id); connectedTaskId(instance.previousTaskId);
-  const index = await vault.deploymentIndex(owner), entries = serviceEntries(index, instance.id);
+  const entries = vault.instanceEntries(owner, instance.id, !plan.supersedes);
   if (plan.supersedes) {
     const pending = entries[0];
     requireSba(!selectedDomains && pending?.taskId === plan.supersedes.taskId && pending.digest === plan.supersedes.digest &&

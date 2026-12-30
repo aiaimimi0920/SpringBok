@@ -1,5 +1,5 @@
 import { connectedStub, connectedTaskId } from './connected-store.mjs';
-import { serviceEntries, serviceSummary } from './service-instance.mjs';
+import { serviceSummary } from './service-instance.mjs';
 import { exactSba, requireSba, sbaDigest, canonicalSba } from './sba-control.mjs';
 import { openToken } from './connections-crypto.mjs';
 import { resourceAbsent } from './service-deletion-provider.mjs';
@@ -19,7 +19,7 @@ export function assertNotRetired(vault, owner, instanceId) { requireSba(!retirem
 
 async function source(vault, owner, input) {
   exactSba(input, ['instanceId', 'previousTaskId']); connectedTaskId(input.instanceId); connectedTaskId(input.previousTaskId);
-  const entry = serviceEntries(vault.deploymentIndex(owner), input.instanceId)[0];
+  const entry = vault.instanceEntries(owner, input.instanceId, true)[0];
   requireSba(entry?.taskId === input.previousTaskId);
   const stub = connectedStub(vault.env, entry.taskId), { plan } = await stub.bootstrap(owner), job = await stub.inspect(owner);
   requireSba(!plan.previewOf && plan.application.declaration.target === 'cloudflare-suite'
@@ -103,7 +103,7 @@ export async function retireService(vault, owner, input) {
   requireSba(canonicalSba(fresh) === canonicalSba(input.plan) && input.expiresAt > Date.now());
   return vault.ctx.storage.transactionSync(() => {
     assertNotRetired(vault, owner, fresh.instanceId);
-    requireSba(!vault.deletionRecord(owner, fresh.instanceId) && serviceEntries(vault.deploymentIndex(owner), fresh.instanceId)[0]?.taskId === fresh.previousTaskId);
+    requireSba(!vault.deletionRecord(owner, fresh.instanceId) && vault.instanceEntries(owner, fresh.instanceId, true)[0]?.taskId === fresh.previousTaskId);
     for (const ref of Object.values(fresh.connections)) vault.activeConnection(ref.id, ref.revision);
     const record = { ...fresh, operationId: input.operationId, status: 'retired', retiredAt: Date.now() };
     vault.ctx.storage.sql.exec('INSERT INTO service_retirements VALUES(?,?)', fresh.instanceId, JSON.stringify(record));

@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectionsFixture } from './connections-fixture.mjs';
 import { accountFixture, iap } from '../iap-fixture.mjs';
-import { releaseFixture } from './ssh-release-fixture.mjs';
+import { releaseFixture, sourceApp, manifestFixture } from './ssh-release-fixture.mjs';
 
 const endpoint = { name:'Demo', host:'vps.example.org', port:22, username:'deploy', fingerprint:'SHA256:'+'B'.repeat(43) };
 const credentials = { management:crypto.randomUUID(), apiKey:crypto.randomUUID() };
 const image = 'sha256:'+'4'.repeat(64), image2 = 'sha256:'+'5'.repeat(64);
 async function setup(t) {
   const { f, state } = await connectionsFixture({ ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes',
-    VPS_HTTP_APPS:JSON.stringify([{ id:'demo-http',repository:'ghcr.io/example/app',containerPort:8080 }]) });
+    VPS_HTTP_APPS:JSON.stringify([sourceApp,{ id:'demo-http',repository:'ghcr.io/example/app',containerPort:8080 }]) });
   t.after(() => f.close());
   const token = f.jwt(), { csrf, ownerId } = (await f.call('/api/admin/state',{token})).json();
   const stub = async () => { const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS'); return ns.get(ns.idFromName(`connections/v1/${ownerId}`)); };
@@ -94,6 +94,35 @@ test('SSH dispatch survives lost acknowledgement and vault restart; reads cannot
     assert.equal((await call()).tasks[0].code,'SSH_UNCONFIRMED');
   }
   assert.equal(await vault.dispatchCount(),4);
+});
+
+test('SSH repository declarations pin source, port and exact bytes; later maintenance remains offline', async t => {
+  const { call, stub, preview, draft, state } = await setup(t), github = manifestFixture(state);
+  const app = sourceApp.id, choice = { app, commit:github.commit, image:null };
+  for (const patch of [{commit:'main'},{image},{app:'demo-http'},{commit:undefined},{app:'gateway-standalone'}]) {
+    await call('/preview',draft({...choice,...patch}),409);
+  }
+  await call('/preview',draft({app}),409);
+  assert.equal(github.requests.length,0);
+  const first = await preview(choice);
+  assert.equal(first.plan.profile.containerPort,8080); assert.equal(first.plan.image,github.value.image);
+  assert.match(first.plan.manifest.checksum,/^sha256:[a-f0-9]{64}$/);
+  await call('/submit',{...first,plan:{...first.plan,manifest:undefined}},409);
+  const run = async ticket => { await call('/submit',ticket); await (await stub()).runPush(); };
+  github.text = JSON.stringify(github.value)+'\n'; await run(first);
+  assert.equal((await call()).tasks[0].status,'rejected');
+  delete github.text; await run(await preview(choice));
+  assert.equal((await call()).instances[0].image,github.value.image);
+  const original = github.value.image;
+  github.value.image=image2; github.value.containerPort=9999;
+  await call('/preview',draft({...choice,action:'update'}),409);
+  github.value.containerPort=8080; await run(await preview({...choice,action:'update'}));
+  const n = github.requests.length; github.text = 'unavailable';
+  await run(await preview({app,action:'verify',image:image2}));
+  await run(await preview({app,action:'rollback',image:original}));
+  assert.equal((await call()).instances[0].image,original); assert.equal(github.requests.length,n);
+  assert.equal(await (await stub()).dispatchCount(),4);
+  for (const r of github.requests) assert.ok(!r.headers.has('authorization') && !r.headers.has('cookie'));
 });
 
 test('Gateway release previews pin a verified digest and commit; history survives offline checks and rollback', async t => {

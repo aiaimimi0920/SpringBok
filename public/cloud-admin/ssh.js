@@ -96,6 +96,8 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
   const version = field(grid, 'Gateway 稳定版', []), status = el('p');
   status.setAttribute('role','status');
   const image = field(grid, '镜像摘要 SHA256'), history = field(grid, '历史镜像', rollback.map(d => [d,versionLabel(instance,d)]));
+  const commit = field(grid, '声明提交 SHA');
+  const source = () => ['install','update'].includes(action.value) && snapshot.profiles.find(p=>p.id===app.value && p.service==='web')?.source;
   let releases = [];
   const check = button('检查版本', async () => {
     panel.disabled = true; status.textContent = '读取版本中…';
@@ -123,7 +125,8 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
     check.hidden = status.hidden = !choosing();
     version.closest('.field').hidden = !choosing() || !releases.length;
     history.closest('.field').hidden = action.value !== 'rollback';
-    image.closest('.field').hidden = !['install','update'].includes(action.value) || !!selected();
+    commit.closest('.field').hidden = !source();
+    image.closest('.field').hidden = !['install','update'].includes(action.value) || !!selected() || !!source();
     publicBaseUrl.closest('.field').hidden = action.value !== 'set-public-base-url';
     bodyLimit.closest('.field').hidden = action.value !== 'set-request-body-limits';
   }
@@ -134,7 +137,8 @@ function deploymentForm(panel, snapshot, review, cancel, call, instance) {
     review({
       taskId: crypto.randomUUID(), connection: connection.value, project: project.value.trim(), port: Number(port.value),
       ...(action.value === 'set-request-body-limits' ? { responsesMiB:Number(bodyLimit.value) } : {}),
-      app: app.value, action: action.value, ...(action.value === 'set-public-base-url' ? { publicBaseUrl:publicBaseUrl.value.trim() } : {}), ...(release ? { release, image:null } : {
+      app: app.value, action: action.value, ...(action.value === 'set-public-base-url' ? { publicBaseUrl:publicBaseUrl.value.trim() } : {}),
+      ...(source() ? {commit:commit.value.trim(), image:null} : release ? { release, image:null } : {
         image: action.value === 'rollback' ? history.value : ['install','update'].includes(action.value) ? image.value.trim() : instance.image,
       }),
     });
@@ -192,7 +196,10 @@ export function sshPanel(session, page) {
     return perform(async () => {
       const { plan, expiresAt, confirmation } = await call('preview', draft);
       const host = snapshot.hosts.find(h => h.id === plan.connection && h.revision === plan.revision);
-      const matches = draft.release ? plan.release?.tag === draft.release.tag && plan.release.commit === draft.release.commit &&
+      const configured = snapshot.profiles.find(p=>p.id===draft.app);
+      const matches = draft.commit ? plan.manifest?.commit === draft.commit && configured?.source === plan.profile.source &&
+        configured.repository === plan.profile.repository && plan.manifest.image === plan.image && /^sha256:[a-f0-9]{64}$/.test(plan.image) :
+        draft.release ? plan.release?.tag === draft.release.tag && plan.release.commit === draft.release.commit &&
         /^sha256:[a-f0-9]{64}$/.test(plan.image) : !plan.release && plan.image === draft.image;
       if (!host || plan.taskId !== draft.taskId || !matches || plan.action !== draft.action ||
           plan.connection !== draft.connection || plan.project !== draft.project || plan.port !== draft.port ||
@@ -203,6 +210,8 @@ export function sshPanel(session, page) {
       content.replaceChildren(el('h3',`${actions[plan.action]} · ${target(host)}`), el('p',host.fingerprint),
         el('p',`${plan.project} · 127.0.0.1:${plan.port} · ${plan.profile.repository}@${plan.image}`));
       if (plan.previous) content.append(el('p','当前镜像 '+plan.previous));
+      if (plan.manifest) content.append(el('p',`${plan.profile.source} · ${plan.manifest.commit} · 容器端口 ${plan.profile.containerPort}`),
+        el('p',`.sba/vps.json · ${plan.manifest.checksum}`));
       if (plan.release) content.append(el('p',`Gateway ${plan.release.tag} · ${plan.release.commit}`));
       let keys;
       if (rotate || (plan.action === 'install' && plan.profile.service === 'gateway')) {

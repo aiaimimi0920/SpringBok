@@ -5,10 +5,31 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { profiles, checkedFiles } from '../cloud/ssh-profiles.mjs';
+import { readManifest } from '../cloud/ssh-manifest.mjs';
 import { gatewayProbe, publicOriginProbe, storageProbe, remoteProgram, remoteCommand } from '../cloud/ssh-remote.mjs';
 import { gatewayReleases, verifyRelease } from '../cloud/ssh-releases.mjs';
 
 const gateway = profiles({})[0];
+test('VPS manifest is a bounded public data file, not a Compose or secret transport', async () => {
+  const row = {id:'demo-api',repository:'ghcr.io/example/api',source:'Example/Api'};
+  const configure = patch=>profiles({VPS_HTTP_APPS:JSON.stringify([{...row,...patch}])})[1];
+  for (const patch of [{source:'../x'},{source:'x/y?token'},{source:'x/.'},{containerPort:80}]) assert.throws(()=>configure(patch));
+  const profile = configure({}); await assert.rejects(checkedFiles(profile));
+  const doc = {schemaVersion:1,id:row.id,repository:row.repository,containerPort:8080,image:'sha256:'+'1'.repeat(64)};
+  const parse = body => readManifest(profile,'a'.repeat(40),async (url,opts)=>{
+    assert.equal(opts.redirect,'manual'); assert.equal(opts.headers,undefined);
+    return body instanceof Response ? body : new Response(body);
+  });
+  const json=JSON.stringify(doc);
+  for (const patch of [{schemaVersion:2},{id:'other'},{repository:gateway.repository},{containerPort:65536},{image:'latest'},
+    {command:'id'},{env:{}},{volumes:[]},{healthcheck:{}}]) await assert.rejects(parse(JSON.stringify({...doc,...patch})));
+  for (const body of [Response.redirect('https://example.org/'),json+' '.repeat(4096),new Uint8Array([255]),
+    '{"id":"shadow",'+json.slice(1),json.replaceAll('"id"','"\\u0069d"')]) await assert.rejects(parse(body));
+  const {containerPort} = await parse(JSON.stringify(doc,null,2));
+  const files = await checkedFiles({...profile,containerPort});
+  assert.deepEqual(JSON.parse(files['docker-compose.yml']).services.web,
+    {image:row.repository,restart:'unless-stopped',ports:['127.0.0.1:${SERVICE_PORT}:8080']});
+});
 const source = process.env.GATEWAY_DEPLOY_DIR;
 const read = async url => new Response(readFileSync(join(source, url.split('/deploy/')[1])));
 test('Release discovery bounds public responses and rejects redirects, duplicates, unsafe tags and moved commits', async () => {

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { heartbeatFlags, heartbeatNode } from '../cloud/heartbeat-fixture.mjs';
 import { serviceBrowser, ready } from './service-fixture.mjs';
 import { accountFixture, iap } from '../iap-fixture.mjs';
-import { releaseFixture } from '../cloud/ssh-release-fixture.mjs';
+import { releaseFixture, sourceApp, manifestFixture } from '../cloud/ssh-release-fixture.mjs';
 
-const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes', ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes' });
+const b = await serviceBrowser({ ...heartbeatFlags, ENABLE_VPS_DEPLOYMENTS: 'yes', ENABLE_SSH_PUSH:'yes', TEST_SSH:'yes',
+  VPS_HTTP_APPS:JSON.stringify([sourceApp]) });
 const { page, f } = b;
 try {
   const { roles: { execute: c } } = await heartbeatNode(f);
@@ -75,6 +76,15 @@ try {
   await ssh.getByText(/Tunnel · IAP · .*验证通过/).waitFor();
   assert.equal(await ssh.locator('code').count(),2); assert.doesNotMatch(await ssh.innerText(),/gserviceaccount|PRIVATE KEY/);
   await ready(page); await page.locator('#ssh-toggle').click(); await press('新建 VPS 服务');
+  const declared = manifestFixture(b.state);
+  await ssh.getByLabel('VPS 应用').selectOption(sourceApp.id);
+  assert.ok(await ssh.getByLabel('镜像摘要 SHA256').isHidden());
+  await ssh.getByLabel('声明提交 SHA').fill(declared.commit);
+  await press('预览 SSH 部署'); await ssh.getByText(/Example\/Web .*容器端口 8080/).waitFor();
+  assert.ok((await ssh.innerText()).includes(declared.value.image));
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await press('取消预览'); await press('新建 VPS 服务');
+  assert.ok(await ssh.getByLabel('声明提交 SHA').isHidden());
   await ssh.getByLabel('SSH 目标').selectOption({label:'Tunnel · IAP · deploy@demo-123/us-central1-a/test-vm:22'});
   await ssh.getByLabel('镜像摘要 SHA256').fill(digests[0]); await press('预览 SSH 部署');
   await ssh.getByText(/将创建独立数据卷/).waitFor();

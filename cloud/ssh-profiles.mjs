@@ -1,6 +1,7 @@
 import gateway from './gateway-ssh.json' with { type: 'json' };
 import { checkVps, repositoryName } from './vps-contract.mjs';
 import { exact } from './protocol.mjs';
+import { publicSource } from './ssh-manifest.mjs';
 
 // Operators review profiles with the control plane, never take executable Compose from a request.
 export function profiles(env) {
@@ -8,10 +9,11 @@ export function profiles(env) {
   checkVps(Array.isArray(extra) && extra.length <= 20);
   const list = [gateway];
   for (const row of extra) {
-    exact(row, ['id', 'repository', 'containerPort']);
+    const declared = Object.hasOwn(row,'source');
+    exact(row, ['id', 'repository', declared ? 'source' : 'containerPort']);
     checkVps(typeof row.id === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(row.id) &&
       !list.some(p => p.id === row.id) && repositoryName(row.repository) && row.repository !== gateway.repository &&
-      Number.isInteger(row.containerPort) && row.containerPort > 0 && row.containerPort <= 65535);
+      (declared ? publicSource(row.source) : Number.isInteger(row.containerPort) && row.containerPort > 0 && row.containerPort <= 65535));
     list.push({ ...row, service: 'web', dependencies: {} });
   }
   return list;
@@ -19,6 +21,7 @@ export function profiles(env) {
 
 export async function checkedFiles(profile, read = fetch) {
   if (profile.service === 'web') {
+    checkVps(Number.isInteger(profile.containerPort) && profile.containerPort > 0 && profile.containerPort <= 65535);
     const service = { image: profile.repository, restart: 'unless-stopped',
       ports: ['127.0.0.1:${SERVICE_PORT}:' + profile.containerPort] };
     return { 'docker-compose.yml': JSON.stringify({ services: { web: service } }) };

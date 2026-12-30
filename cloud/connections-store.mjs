@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { sshAction, runSshJob } from './ssh-store.mjs';
-import { armSsh, checkSshTarget, fireSshTimer, forwardLegacySsh } from './ssh-wakeup.mjs';
+import { armSsh, fireSshTimer, forwardLegacySsh } from './ssh-wakeup.mjs';
+import { checkVaultTarget, vaultIndex } from './control-recovery.mjs';
 import { enqueue, queueRows, cancelQueue, consumeQueue, runQueue } from './deployment-queue.mjs';
 import { beginPreparationRecovery, inspectPreparationRecovery } from './preparation-recovery.mjs';
 import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './connections-contract.mjs';
@@ -51,12 +52,10 @@ function instanceRecords(sql, instanceId, headOnly = false) {
 export class ConnectionVault extends DurableObject {
   ssh(owner, operation, input) { return sshAction(this, owner, operation, input); }
   armSsh(owner, collecting) { return armSsh(this, owner, collecting); }
-  executeQueuedSsh(owner) { checkSshTarget(this, owner); return runSshJob(this); }
-  async alarm() {
-    const timer = fireSshTimer(this);
-    if (timer) return timer;
-    await Promise.all([runQueue(this), forwardLegacySsh(this)]);
-  }
+  confirmOwner(owner) { return checkVaultTarget(this, owner); }
+  recoveryIndex(owner) { return vaultIndex(this, owner); }
+  executeQueuedSsh(owner) { checkVaultTarget(this, owner); return runSshJob(this); }
+  async alarm() { await (fireSshTimer(this) ?? Promise.all([runQueue(this), forwardLegacySsh(this)])); }
   enqueue(owner, intent) { return enqueue(this, owner, intent); }
   queueRows(owner) { return queueRows(this, owner); }
   cancelQueue(owner, taskId) { return cancelQueue(this, owner, taskId); }

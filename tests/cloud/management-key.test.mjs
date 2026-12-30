@@ -10,6 +10,10 @@ import { deletionProvider } from './service-deletion-fixture.mjs';
 import { joinChallengeDigest } from '../../cloud/enrollment-contract.mjs';
 import { openManagementClient } from '../../src/management-client.mjs';
 import { policy } from './sba-fixture.mjs';
+import { snapshotCommand } from '../../scripts/control-snapshot.mjs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { unlink } from 'node:fs/promises';
 
 const origin = 'https://management.example.invalid', prefix = '/api/v1/admin';
 const random = () => randomBytes(32).toString('hex');
@@ -50,6 +54,41 @@ async function fixture(t, factory = adminFixture, flags = {}) {
   };
   return { ...result, f, grant, call, ok, getSession: session };
 }
+
+test('recovery index is opt-in, management-only, scoped and encrypted before writing', async t => {
+  const path = '/recovery-snapshot';
+  const disabled = await fixture(t, serviceFixture);
+  assert.equal((await disabled.call(path)).status, 403);
+  const { ok, call, f, getSession, input } = await fixture(t, serviceFixture, { ENABLE_RECOVERY_SNAPSHOT: 'yes' });
+  assert.ok((await getSession()).routes.GET.includes(path));
+  assert.equal((await call(path, undefined, { key: limited })).status, 401);
+  assert.equal((await call(path, {})).status, 403);
+  assert.notEqual((await f.call('/api/admin' + path)).status, 200);
+  const account = 'a'.repeat(32), other = 'dc-' + randomUUID().replaceAll('-', '');
+  const ns = await f.mf.getDurableObjectNamespace('DEPLOYMENT_LOCKS');
+  const locks = ns.get(ns.idFromName('deployment-account/v1/' + account));
+  await locks.claim(random(), other, account, 'invisible/repo/env', ['invisible'], random());
+  assert.ok(!JSON.stringify(await ok(path)).includes(other));
+  await locks.release(other);
+  const { executionEnabled, ...ticket } = await ok('/deployments/plan', input);
+  await ok('/deployments/submit', ticket);
+  const index = await ok(path), lock = index.locks.find(row => row.account === account);
+  assert.equal(index.owner, ownerActor);
+  assert.ok(index.vault.connections.length >= 2);
+  assert.equal(index.vault.deployments[0].task, ticket.taskId);
+  assert.deepEqual(lock.active, [{ task: ticket.taskId }]);
+  assert.equal(lock.claims.length, 1);
+  assert.ok(lock.reservations.length > 0);
+  assert.doesNotMatch(JSON.stringify(index), /invisible|sealed|proofKey|encryptionKey|executionPlan/i);
+  const file = join(tmpdir(), randomUUID() + '.sbk');
+  const env = { SBA_API_ORIGIN: origin, SBA_OWNER_ID: ownerActor, SBA_MANAGEMENT_KEY: key, SPRINGBOK_SNAPSHOT_KEY: random() };
+  const options = { fetchImpl: (url, init) => f.mf.dispatchFetch(url, init) };
+  const summary = await snapshotCommand(['export', file], env, options);
+  t.after(() => unlink(file));
+  assert.ok(!(await readFile(file)).includes(ticket.taskId));
+  assert.deepEqual(await snapshotCommand(['verify', file], { ...env, SBA_MANAGEMENT_KEY: undefined }), summary);
+  await assert.rejects(snapshotCommand(['export', file], env, options), { code: 'EEXIST' });
+});
 
 test('shared API guides cover deployment operations advertised by the management session', async t => {
   const { getSession } = await fixture(t);

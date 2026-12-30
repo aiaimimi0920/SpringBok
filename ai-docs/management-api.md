@@ -46,6 +46,14 @@ if (services.length) {
 
 以下路径相对 `/api/v1/admin`。`session.routes.GET` 和 `session.routes.POST` 是支持的路由，不表示已启用；`GET /state` 查看开关，执行前再核对 `executionEnabled` 和实例的 `can*`。下列字段列表不是额外包装层，传 JSON 对象，不附加未声明字段。
 
+## 可选的控制面恢复索引
+
+只有管理 key 可读 `GET /api/v1/admin/recovery-snapshot`。默认关闭，需单独批准 `ENABLE_RECOVERY_SNAPSHOT=yes`，同时开启管理、连接、SBA 和连接部署，配置有效格式的保险库密钥。启用后此路径出现在 `session.routes.GET`；未启用返回 403，读取失败或超限返回 409，不返回截断结果。它不接受 owner 或账号选择参数，也不授予部署 key 或浏览器新的权限。
+
+版本 1 包含 `owner`、毫秒时间 `startedAt`/`completedAt`、`vault`（连接标识及目标、资源登记、导入 ID、部署与实例摘要）和 `locks`（逐账号或 GitHub 作用域的本 owner 占用、删除、活跃任务及资源键）。不含凭据、密文、SSH 配置或完整任务回执。范围由保险库中的 Cloudflare 连接与部署记录推导，不能发现孤立对象。跨对象读取不是同一事务；最多 64 个作用域、每列表 8192 行、总计 8 MiB。
+
+在可信本机从秘密存储注入上例的三个环境变量，另用独立的 `SPRINGBOK_SNAPSHOT_KEY`（32 字节随机值，64 位小写十六进制）加密。`node scripts/control-snapshot.mjs export <新文件>` 只创建新文件，回读校验后报告数量。`node scripts/control-snapshot.mjs verify <文件>` 仅需预期 `SBA_OWNER_ID` 和快照密钥，离线验签与核对结构。HTTP 响应是敏感 JSON，不能记入日志；本机写入的是 AES-256-GCM 密文。此索引用于人工核对，不能据此恢复密钥、清锁或自动重放。
+
 ## 连接、资源与秘密
 
 `GET /connections` 和 `GET /resources` 取当前连接、登记和 profile 引用，不返回秘密明文。下表均为 POST，除列出的字段还须带 `action`。新建时 `id` 用新 UUID；修改时从快照读取目标 `id`、`revision`。

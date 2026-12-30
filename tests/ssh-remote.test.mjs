@@ -24,7 +24,7 @@ test('VPS manifest is a bounded public data file, not a Compose or secret transp
   for (const patch of [{schemaVersion:2},{id:'other'},{repository:gateway.repository},{containerPort:65536},{image:'latest'},
     {command:'id'},{env:{}},{volumes:[]},{healthcheck:{}}]) await assert.rejects(parse(JSON.stringify({...doc,...patch})));
   for (const body of [Response.redirect('https://example.org/'),json+' '.repeat(4096),new Uint8Array([255]),
-    json.replace('{','{"id":"shadow",'),json.replace('"id"','"\\u0069d"')]) await assert.rejects(parse(body));
+    '{"id":"shadow",'+json.slice(1),json.replaceAll('"id"','"\\u0069d"')]) await assert.rejects(parse(body));
   const {containerPort} = await parse(JSON.stringify(doc,null,2));
   const files = await checkedFiles({...profile,containerPort});
   assert.deepEqual(JSON.parse(files['docker-compose.yml']).services.web,

@@ -1,4 +1,4 @@
-import { ConnectionVault as Vault } from '../../cloud/connections-store.mjs';
+import { ConnectionVault as Vault, instanceQuery } from '../../cloud/connections-store.mjs';
 import { sshAction, runSshJob } from '../../cloud/ssh-store.mjs';
 import { checkSshTarget } from '../../cloud/ssh-wakeup.mjs';
 import { ConnectedDeployment as ConnectedStore, DeploymentLocks as Locks } from '../../cloud/connected-store.mjs';
@@ -138,6 +138,9 @@ export class ConnectionVault extends Vault {
       for (const [task, record] of entries) this.ctx.storage.sql.exec(
         'INSERT INTO connection_deployments VALUES(?,?) ON CONFLICT(task) DO UPDATE SET record=excluded.record', task, record);
     });
+  }
+  instanceQueryPlan(id) {
+    return this.ctx.storage.sql.exec(`EXPLAIN QUERY PLAN ${instanceQuery}`, id, 1).toArray().map(row => row.detail);
   }
   inspectBudgetTables() { return this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('usage_budget_meta','usage_budgets') ORDER BY name").toArray(); }
   expireListing() { this.ctx.storage.sql.exec("UPDATE resource_lists SET listing=json_set(listing,'$.checkedAt',0)"); }

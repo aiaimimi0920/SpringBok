@@ -1,5 +1,5 @@
 import { connectedStub, connectedTaskId } from './connected-store.mjs';
-import { serviceEntries, serviceSummary } from './service-instance.mjs';
+import { serviceSummary } from './service-instance.mjs';
 import { canonicalSba, exactSba, requireSba, sbaDigest } from './sba-control.mjs';
 import { openToken } from './connections-crypto.mjs';
 import { readJson } from './connections-provider.mjs';
@@ -61,7 +61,7 @@ export function serviceObservation(vault, taskId) {
 }
 
 function current(vault, owner, input) {
-  const entry = serviceEntries(vault.deploymentIndex(owner), input.instanceId)[0];
+  const entry = vault.instanceEntries(owner, input.instanceId, true)[0];
   requireSba(entry?.taskId === input.previousTaskId &&
     !vault.deletionRecord(owner, input.instanceId) && !vault.retirementRecord(owner, input.instanceId));
   return entry;

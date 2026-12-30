@@ -5,7 +5,6 @@ import { signSession, sameProof } from './access.mjs';
 import { deploymentIdentities, legacyIdentities } from './deployment-ownership.mjs';
 import { openToken } from './connections-crypto.mjs';
 import { applicationRepository, readApplication } from './service-catalog.mjs';
-import { serviceEntries } from './service-instance.mjs';
 import { resolveDeploymentDomains } from './deployment-domains.mjs';
 import { setDeploymentValue } from './deployment-contract.mjs';
 import { migrationEdges } from './domain-migration.mjs';
@@ -65,7 +64,7 @@ export async function inspectPreparationRecovery(vault, owner, taskId) {
     return parsed;
   });
   if (recoverableFirstPreparation(record)) return { record, plan: record.preparation.intent };
-  const entries = serviceEntries(vault.deploymentIndex(owner), record.service.id).filter(row => !row.supersededBy);
+  const entries = vault.instanceEntries(owner, record.service.id).filter(row => !row.supersededBy);
   requireSba(entries[0]?.taskId === taskId && entries[1]?.taskId === record.service.parentTaskId);
   const github = vault.activeConnection(record.connections.github.id, record.connections.github.revision);
   requireSba(github.row.provider === 'github');
@@ -135,7 +134,7 @@ export function beginPreparationRecovery(vault, owner, taskId, digest, recoveryI
       record.preparation.phase = 'resuming';
       record.preparation.recovery = { id: recoveryId, startedAt: Date.now() };
     } else {
-      const entries = serviceEntries(sql.exec('SELECT record FROM connection_deployments ORDER BY rowid DESC').toArray().map(r => JSON.parse(r.record)), record.service.id).filter(row => !row.supersededBy);
+      const entries = vault.instanceEntries(owner, record.service.id).filter(row => !row.supersededBy);
       requireSba(entries[0]?.taskId === taskId && entries[1]?.taskId === record.service.parentTaskId);
       record.recovery = { id: recoveryId, startedAt: Date.now() };
     }

@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { sshAction, runSshJob } from './ssh-store.mjs';
+import { armSsh, checkSshTarget, fireSshTimer, forwardLegacySsh } from './ssh-wakeup.mjs';
 import { enqueue, queueRows, cancelQueue, consumeQueue, runQueue } from './deployment-queue.mjs';
 import { beginPreparationRecovery, inspectPreparationRecovery } from './preparation-recovery.mjs';
 import { connectionInput, connectionMetadata, ownerId, validVaultKey } from './connections-contract.mjs';
@@ -46,9 +47,12 @@ function instanceRecords(sql, instanceId, headOnly = false) {
 
 export class ConnectionVault extends DurableObject {
   ssh(owner, operation, input) { return sshAction(this, owner, operation, input); }
+  armSsh(owner) { return armSsh(this, owner); }
+  executeQueuedSsh(owner) { checkSshTarget(this, owner); return runSshJob(this); }
   async alarm() {
-    const ssh = this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ssh_tasks'").toArray().length;
-    await Promise.all([runQueue(this), ssh && runSshJob(this)]);
+    const timer = fireSshTimer(this);
+    if (timer) return timer;
+    await Promise.all([runQueue(this), forwardLegacySsh(this)]);
   }
   enqueue(owner, intent) { return enqueue(this, owner, intent); }
   queueRows(owner) { return queueRows(this, owner); }

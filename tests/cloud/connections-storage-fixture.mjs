@@ -1,5 +1,6 @@
 import { ConnectionVault as Vault } from '../../cloud/connections-store.mjs';
 import { sshAction, runSshJob } from '../../cloud/ssh-store.mjs';
+import { checkSshTarget } from '../../cloud/ssh-wakeup.mjs';
 import { ConnectedDeployment as ConnectedStore, DeploymentLocks as Locks } from '../../cloud/connected-store.mjs';
 export { default, TargetMailbox, OwnerCatalog, NodeMailbox, NodeTelemetry, SbaDeployment } from '../../cloud/worker.mjs';
 export class DeploymentLocks extends Locks {
@@ -86,11 +87,17 @@ export class ConnectionVault extends Vault {
     if (plan.action === 'rotate-api' && !(plan.project === 'sb-incomplete' && mode === 'apply')) result.apiAuth = 'rotated';
     return result;
   }
-  async alarm() {
-    if (this.env.TEST_SSH !== 'yes') return super.alarm();
+  executeQueuedSsh(owner) {
+    if (this.env.TEST_SSH !== 'yes') return super.executeQueuedSsh(owner);
+    checkSshTarget(this, owner);
     return runSshJob(this, this.simulate.bind(this), () => ({}));
   }
-  async runPush() { await this.alarm(); }
+  async runPush() {
+    if (this.env.TEST_SSH !== 'yes') return this.alarm();
+    return this.executeQueuedSsh(this.ctx.storage.sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner);
+  }
+  alarmAt() { return this.ctx.storage.getAlarm(); }
+  fireAlarm() { return this.alarm(); }
   queueSnapshot() { return this.ctx.storage.sql.exec('SELECT * FROM deployment_queue').toArray(); }
   expireQueue() { this.ctx.storage.sql.exec('UPDATE deployment_queue SET deadline=1'); }
   rawPush() { return ['ssh_hosts','ssh_tasks'].map(table => this.ctx.storage.sql.exec('SELECT * FROM '+table).toArray()); }

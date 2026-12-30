@@ -5,6 +5,7 @@ import { openToken, sealToken } from './connections-crypto.mjs';
 import { ensureFailures, initialize, hostRow, hosts, changeHost, unlock } from './ssh-connections.mjs';
 import { profiles, checkedFiles } from './ssh-profiles.mjs';
 import { executeSsh } from './ssh-client.mjs';
+import { scheduleSsh } from './ssh-wakeup.mjs';
 import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
 
 const slot = p => `${p.connection}/${p.project}`;
@@ -150,14 +151,20 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const { plan, credentials, expiresAt } = input;
     validateSecrets(plan, credentials);
     const sealed = await sealToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, taskBinding(plan), JSON.stringify(credentials));
-    const added = vault.ctx.storage.transactionSync(() => {
+    // Arm before accepting. An empty wakeup is safe; never accept after its deadline.
+    const priorTask = row(sql, plan.taskId);
+    if (priorTask) {
+      need(same(JSON.parse(priorTask.plan), plan));
+      return { taskId: plan.taskId, status: priorTask.status };
+    }
+    need(!busy(sql) && Date.now() < expiresAt);
+    const due = await scheduleSsh(vault, owner);
+    vault.ctx.storage.transactionSync(() => {
       const prior = row(sql, plan.taskId);
-      if (prior) { need(same(JSON.parse(prior.plan), plan)); return false; }
-      need(!busy(sql) && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan)), plan));
+      if (prior) { need(same(JSON.parse(prior.plan), plan)); return; }
+      need(!busy(sql) && Date.now() < due && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan)), plan));
       sql.exec('INSERT INTO ssh_tasks VALUES(?,?,?,?,?,?)', plan.taskId, slot(plan), JSON.stringify(plan), 'queued', Date.now(), sealed);
-      return true;
     });
-    if (added) await vault.ctx.storage.setAlarm(Date.now() + 1500);
     return { taskId: plan.taskId, status: row(sql, plan.taskId).status };
   }
   exact(input, op === 'abort' ? ['taskId','revision'] : ['taskId']); need(isUuid(input.taskId));

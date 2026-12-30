@@ -21,7 +21,7 @@ export function atomicWrite(directory, file, bytes) {
   }
 }
 
-export function openJournal(directory, binding, validate, { writeFile = atomicWrite } = {}) {
+export function openJournal(directory, binding, validate, { writeFile = atomicWrite, compact } = {}) {
   if (process.platform !== 'linux') throw new Error('execution journal currently supports Linux only');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
@@ -63,6 +63,11 @@ export function openJournal(directory, binding, validate, { writeFile = atomicWr
       exact(data, ['version', 'mode', 'binding', 'events']);
       if (data.version !== 1 || data.mode !== 'execution-recovery-lab' || data.binding !== binding) throw new Error('execution ledger binding mismatch');
       validate(data.events); events = data.events;
+      // Opt-in only: archive under the same exclusive lock, then replace the validated ledger atomically.
+      if (compact) {
+        const next = compact(structuredClone(events));
+        if (next) commit(next);
+      }
     } else commit([]);
   } catch (error) { close(); throw error; }
   return Object.freeze({

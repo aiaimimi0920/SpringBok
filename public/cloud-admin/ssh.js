@@ -2,7 +2,7 @@ const actions = { install:'首次部署', update:'更新镜像', verify:'核验'
   'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥', 'persist-objects':'持久化对象存储',
   'set-public-base-url':'配置公网基础地址', 'set-request-body-limits':'配置请求体上限' };
 const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
-  executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', unknown:'结果未知，后续写入已阻止' };
+  executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', aborted:'已核实原状并终止', unknown:'结果未知，后续写入已阻止' };
 function el(tag, text = '', css = '') {
   const node = document.createElement(tag); node.textContent = text; node.className = css; return node;
 }
@@ -159,7 +159,14 @@ export function sshPanel(session, page) {
     if (!panel.isConnected) throw new Error('stale');
     const result = await fetch('/api/admin/ssh' + (op ? '/' + op : ''), { credentials:'same-origin', redirect:'error',
       signal:AbortSignal.timeout(60000), ...(body ? { method:'POST', headers:{'content-type':'application/json','x-csrf-token':session.csrf},body:JSON.stringify(body) } : {}) });
-    if (!result.ok) throw new Error('unconfirmed');
+    if (!result.ok) {
+      const error = new Error('unconfirmed');
+      if (op === 'preview' && result.status === 409) {
+        const failure = await result.json();
+        if (failure.error === 'ssh-preflight-failed' && /^[A-Z_]{1,40}$/.test(failure.code)) error.code = failure.code;
+      }
+      throw error;
+    }
     const data = await result.json(); if (data.owner !== session.ownerId || !panel.isConnected) throw new Error('owner');
     return data;
   }
@@ -167,7 +174,10 @@ export function sshPanel(session, page) {
     if (toggle.disabled || !panel.isConnected) return;
     content.disabled = toggle.disabled = true; panel.hidden = false; notice.textContent = '处理中…'; notice.dataset.tone = '';
     try { await run(); notice.textContent = ''; }
-    catch {
+    catch (error) {
+      if (error.code && /^[A-Z_]{1,40}$/.test(error.code)) {
+        notice.dataset.tone = 'error'; notice.textContent = `SSH 预检失败 · ${error.code}`; return;
+      }
       if (previewError) { notice.dataset.tone = 'error'; notice.textContent = previewError; return; }
       content.replaceChildren(button('重新读取', load)); notice.dataset.tone = 'error';
       notice.textContent = taskId ? `提交结果未确认，请核对原任务 ${taskId}` : 'SSH 操作未确认，请核对连接、权限和部署条件。';
@@ -245,17 +255,29 @@ export function sshPanel(session, page) {
     for (const item of snapshot.instances) {
       const host = snapshot.hosts.find(h => h.id === item.connection);
       content.append(el('h3',`${item.project} · ${host.name} · 127.0.0.1:${item.port}`),el('p',versionLabel(item,item.image)));
-      if (host.status === 'ready') content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,call,item)));
+      const blocked = snapshot.tasks.some(t => t.status === 'unknown' && t.plan.connection === item.connection && t.plan.project === item.project);
+      if (host.status === 'ready' && !blocked) content.append(button('管理实例', () => deploymentForm(content,snapshot,review,render,call,item)));
     }
-    for (const { plan, status, created } of snapshot.tasks) {
+    for (const { plan, status, created, code, canAbort } of snapshot.tasks) {
       const api = ['rotate-api','verify-api'].includes(plan.action);
       const label = plan.action === 'set-public-base-url' && status === 'healthy' ? '公网地址就绪验证通过' : plan.action === 'persist-objects' && status === 'healthy' ? '持久化验证通过' : api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
       const detail = plan.action === 'set-request-body-limits' ? ` · ${plan.responsesMiB} MiB` : '';
-      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]}${detail} · ${label} · ${plan.taskId}`));
+      const diagnostic = code && status !== 'healthy' ? ` · ${code}` : '';
+      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]}${detail} · ${label}${diagnostic} · ${plan.taskId}`));
       if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
       if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {
         content.append(button('核对原任务', () => save('reconcile',{taskId:plan.taskId})));
       }
+      const host = snapshot.hosts.find(h => h.id === plan.connection);
+      if (canAbort && status === 'unknown' && host?.status === 'ready') content.append(button('核实原状并终止', () => {
+        const cancel = button('取消', render), confirm = button('确认核实并终止', () =>
+          save('abort', { taskId:plan.taskId, revision:host.revision }, plan.taskId));
+        confirm.className = 'danger';
+        content.replaceChildren(el('h3', `${target(host)} · ${plan.project}`), el('p',plan.taskId),
+          el('p',plan.previous ? `原容器 · ${plan.previous}` : '首装前空现场'),
+          el('p','核实后将解除写入阻止，不会回滚数据。'), cancel, confirm);
+        cancel.focus();
+      }));
     }
   }
 }

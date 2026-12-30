@@ -185,14 +185,14 @@ export class NodeMailbox extends DurableObject {
     }, 'ENABLE_NODE_HEARTBEAT');
   }
   adminVps(context, operation, input) {
-    requireCredential(['snapshot', 'preview', 'submit', 'cancel'].includes(operation));
+    requireCredential(['snapshot', 'preview', 'submit', 'cancel', 'authorize-abort'].includes(operation));
     return this.#enrollmentRun(context, false, (sql, record, verified) => {
       requireCredential(this.env.ENABLE_NODE_CREDENTIALS === 'yes' && record?.status === 'joined');
       return vpsTransaction(sql, { ...verified, enrollmentId: record.enrollmentId }, operation, input);
     }, 'ENABLE_VPS_DEPLOYMENTS');
   }
   credentialVps(context, token, enrollmentId, operation, input) {
-    requireCredential(['poll', 'report'].includes(operation));
+    requireCredential(['poll', 'report', 'resolution'].includes(operation));
     return this.#credentialRun(context, 'execute', token, (sql, record, verified) => {
       requireCredential(this.env.ENABLE_VPS_DEPLOYMENTS === 'yes' && record.enrollmentId === enrollmentId);
       return vpsTransaction(sql, { ...verified, enrollmentId }, operation, input);

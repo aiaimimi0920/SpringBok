@@ -26,7 +26,7 @@ export async function executeSsh(connection, credential, payload, transport) {
     } else client = await connect({ host, port, ...options });
   } catch {
     await socket?.close();
-    return { status: 'unstarted' };
+    return { status: 'unstarted', code: 'SSH_CONNECT_FAILED' };
   }
   try {
     const result = await client.exec(remoteCommand, { stdin: JSON.stringify(payload), maxOutputBytes: 1024,

@@ -222,6 +222,40 @@ test('SSH owner, CSRF, key rotation, plan binding, collisions and no adoption', 
   await call('/disable',{id:host.id,revision:2}); await call('/submit',plan,409);
 });
 
+test('SSH abort requires a bound completed failure and fresh baseline; never trusts arbitrary diagnostics', async t => {
+  const { f,call,stub,preview,draft } = await setup(t);
+  assert.equal((await call('/preview',draft({project:'sb-drift'}),409)).code,'ENV_CHECKSUM_DRIFT');
+  const run = async input => {
+    const ticket = await preview(input);
+    await call('/submit',ticket); await (await stub()).runPush();
+    return { taskId:ticket.plan.taskId, revision:ticket.plan.revision };
+  };
+  for (const project of ['sb-injected','sb-lost','sb-timeout','sb-wrong']) {
+    const ref = await run({project});
+    const task = (await call()).tasks[0];
+    assert.equal(task.status,'unknown');
+    assert.ok(!JSON.stringify(task).includes('private diagnostic'));
+    if (project !== 'sb-wrong') assert.equal(task.canAbort,undefined);
+    await call('/abort',ref,409);
+  }
+  const project = 'sb-failed', ref = await run({project});
+  await f.restart();
+  assert.equal((await call()).tasks[0].code,'COMPOSE_EXIT');
+  await call('/abort',ref,403,{headers:{}});
+  await call('/abort',{...ref,revision:ref.revision+1},409);
+  await call('/preview',draft({project}),409);
+  assert.equal((await call('/abort',ref)).status,'aborted');
+  await call('/abort',ref,409); await call('/reconcile',{taskId:ref.taskId},409);
+  assert.equal((await preview({project})).plan.latest,ref.taskId);
+  const original = await run({project:'sb-original'});
+  const failed = await run({project:'sb-original',action:'update',image:image2});
+  await call('/abort',failed); await (await stub()).runPush();
+  const snapshot = await call();
+  assert.equal(snapshot.instances[0].taskId,original.taskId);
+  assert.equal(snapshot.tasks[0].status,'aborted'); assert.ok(snapshot.tasks[0].resolved);
+  assert.equal((await preview({project:'sb-original',action:'verify'})).plan.head,original.taskId);
+});
+
 test('SSH durable creation, CAS, encrypted inputs, exact history rollback and unknown reconciliation without replay', async t => {
   const {f,call,stub,draft,preview}=await setup(t);
   const submit = async data => { await call('/submit',data); await (await stub()).runPush(); };

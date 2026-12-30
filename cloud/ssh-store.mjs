@@ -2,7 +2,7 @@ import { exact } from './protocol.mjs';
 import { isUuid } from './catalog-contract.mjs';
 import { checkVps as need, same, digest } from './vps-contract.mjs';
 import { openToken, sealToken } from './connections-crypto.mjs';
-import { initialize, hostRow, hosts, changeHost, unlock } from './ssh-connections.mjs';
+import { ensureFailures, initialize, hostRow, hosts, changeHost, unlock } from './ssh-connections.mjs';
 import { profiles, checkedFiles } from './ssh-profiles.mjs';
 import { executeSsh } from './ssh-client.mjs';
 import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
@@ -10,6 +10,16 @@ import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs
 const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
 const active = ['queued', 'running', 'executing'];
+const beforeWrite = ['SSH_CONNECT_FAILED','HOST_CHECK_FAILED','INVENTORY_FAILED','CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT',
+  'PORT_BIND_FAILED','IMAGE_CHECK_FAILED','IMAGE_PULL_FAILED','ARCH_MISMATCH','API_PROBE_FAILED'];
+const afterWrite = ['SETUP_FAILED','COMPOSE_EXIT','COMPOSE_UNCONFIRMED','POSTCHECK_FAILED','API_PROBE_FAILED',
+  'CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT','INVENTORY_FAILED','RECEIPT_WRITE_FAILED'];
+const abortable = (plan, code) => ['install','update','rollback'].includes(plan.action) && ['COMPOSE_EXIT','POSTCHECK_FAILED'].includes(code);
+function rejection(result) {
+  exact(result, ['status','code']);
+  need(result.status === 'unstarted' && beforeWrite.includes(result.code));
+  return result.code;
+}
 const apiAction = action => ['verify-api','rotate-api'].includes(action);
 const publicOriginAction = action => action === 'set-public-base-url';
 const bodyAction = action => action === 'set-request-body-limits';
@@ -84,8 +94,8 @@ function receipt(plan, value) {
 export async function sshAction(vault, owner, op, input, execute = executeSsh) {
   const sql = initialize(vault, owner);
   if (op === 'list') {
-    const tasks = sql.exec(`SELECT plan,status,created FROM ssh_tasks WHERE status='unknown'
-      OR rowid IN (SELECT rowid FROM ssh_tasks ORDER BY rowid DESC LIMIT 100) ORDER BY rowid DESC`).toArray();
+    const tasks = sql.exec(`SELECT plan,status,created,code,resolved FROM ssh_tasks t LEFT JOIN ssh_failures f ON f.task=t.id
+      WHERE status='unknown' OR t.rowid IN (SELECT rowid FROM ssh_tasks ORDER BY rowid DESC LIMIT 100) ORDER BY t.rowid DESC`).toArray();
     const instances = [];
     for (const head of sql.exec(`SELECT slot,plan FROM ssh_tasks WHERE rowid IN
       (SELECT MAX(rowid) FROM ssh_tasks WHERE status='healthy' GROUP BY slot)`)) {
@@ -98,7 +108,12 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       instances.push({ ...JSON.parse(head.plan), images, versions });
     }
     return { hosts: hosts(sql), profiles: profiles(vault.env), instances,
-      tasks: tasks.map(r => ({ ...r, plan: JSON.parse(r.plan) })) };
+      tasks: tasks.map(({ plan: raw, status, created, code, resolved }) => {
+        const plan = JSON.parse(raw);
+        need(code === null || [...beforeWrite,...afterWrite,'PREPARATION_FAILED','SSH_UNCONFIRMED'].includes(code));
+        return { plan, status, created, ...(code ? { code } : {}), ...(resolved ? { resolved } : {}),
+          ...(status === 'unknown' && abortable(plan, code) ? { canAbort: true } : {}) };
+      }) };
   }
   if (['generate','add','disable','verify','rotate'].includes(op)) return changeHost(vault, owner, sql, op, input, execute);
   if (op === 'releases') {
@@ -127,6 +142,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const host = hostRow(sql, plan.connection);
     const mode = plan.release ? 'resolve' : 'inspect';
     const result = await execute(host.meta, await unlock(vault, owner, host), { mode, plan });
+    if (result.status === 'unstarted') return { errorCode: rejection(result) };
     need(result.status === 'ready' && same(select(sql, vault.env, input, true), plan));
     return plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
   }
@@ -144,9 +160,29 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     if (added) await vault.ctx.storage.setAlarm(Date.now() + 1500);
     return { taskId: plan.taskId, status: row(sql, plan.taskId).status };
   }
-  exact(input, ['taskId']); need(isUuid(input.taskId));
+  exact(input, op === 'abort' ? ['taskId','revision'] : ['taskId']); need(isUuid(input.taskId));
   const task = row(sql, input.taskId), plan = JSON.parse(task.plan);
   if (op === 'cancel') transition(sql, task.id, 'queued', 'cancelled');
+  else if (op === 'abort') {
+    const host = hostRow(sql, plan.connection);
+    const check = () => {
+      initialize(vault, owner);
+      const latest = sql.exec('SELECT id,status FROM ssh_tasks WHERE slot=? ORDER BY rowid DESC LIMIT 1', slot(plan)).one();
+      need(plan.taskId === task.id && latest.id === task.id && latest.status === 'unknown' && !busy(sql));
+      need(host.meta.status === 'ready' && input.revision === host.meta.revision && same(host, hostRow(sql, plan.connection)));
+      need(abortable(plan, sql.exec('SELECT code FROM ssh_failures WHERE task=? AND resolved IS NULL', task.id).one().code));
+    };
+    check();
+    const proof = await execute(host.meta, await unlock(vault, owner, host), { mode: 'abort', plan });
+    exact(proof, ['status','taskId','instance','image','head']);
+    need(proof.status === 'baseline' && proof.taskId === task.id && proof.instance === plan.instance &&
+      proof.image === plan.previous && proof.head === plan.head);
+    vault.ctx.storage.transactionSync(() => {
+      check();
+      transition(sql, task.id, 'unknown', 'aborted');
+      need(sql.exec('UPDATE ssh_failures SET resolved=? WHERE task=? AND resolved IS NULL', Date.now(), task.id).rowsWritten === 1);
+    });
+  }
   else {
     need(op === 'reconcile');
     if (['executing','running'].includes(task.status) && Date.now() - task.created > 900000) {
@@ -156,6 +192,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     if (status === 'unknown') {
       const host = hostRow(sql, plan.connection); need(host.meta.status === 'ready');
       receipt(plan, await execute(host.meta, await unlock(vault, owner, host), { mode: 'reconcile', plan }));
+      need(same(host, hostRow(sql, plan.connection)));
       transition(sql, task.id, 'unknown', 'healthy');
     } else need(status === 'rejected');
   }
@@ -170,6 +207,11 @@ export async function runSshJob(vault, execute = executeSsh, fetchFiles = checke
   if (task?.status !== 'queued') return;
   transition(sql, task.id, 'queued', 'running');
   let phase = 'running';
+  const fail = (status, code) => storage.transactionSync(() => {
+    ensureFailures(sql); // A legacy job can be rejected before initialize when SSH was disabled.
+    transition(sql, task.id, phase, status);
+    sql.exec('INSERT INTO ssh_failures VALUES(?,?,NULL)', task.id, code);
+  });
   try {
     const owner = sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner;
     initialize(vault, owner);
@@ -181,14 +223,22 @@ export async function runSshJob(vault, execute = executeSsh, fetchFiles = checke
     const credentials = JSON.parse(await openToken(vault.env.CONNECTIONS_ENCRYPTION_KEY, owner, taskBinding(plan), task.sealed));
     validateSecrets(plan, credentials);
     const files = plan.action === 'install' ? await fetchFiles(plan.profile) : null;
-    need((await execute(host.meta, key, { mode: 'inspect', plan })).status === 'ready');
+    const inspection = await execute(host.meta, key, { mode: 'inspect', plan });
+    if (inspection.status === 'unstarted') return fail('rejected', rejection(inspection));
+    need(inspection.status === 'ready');
     transition(sql, task.id, phase, 'executing'); phase = 'executing';
     await storage.sync();
     const result = await execute(host.meta, key, { mode: 'apply', plan, files, credentials });
-    if (result.status === 'unstarted') return transition(sql, task.id, phase, 'rejected');
+    if (result.status === 'unstarted') return fail('rejected', rejection(result));
+    if (result.status === 'unconfirmed') {
+      exact(result, ['status','code','taskId','instance','image']);
+      need(afterWrite.includes(result.code) && result.taskId === task.id && result.instance === plan.instance && result.image === plan.image);
+      return fail('unknown', result.code);
+    }
     receipt(plan, result);
     transition(sql, task.id, phase, 'healthy');
   } catch {
-    transition(sql, task.id, phase, phase === 'running' ? 'rejected' : 'unknown');
+    if (phase === 'running') fail('rejected', 'PREPARATION_FAILED');
+    else fail('unknown', 'SSH_UNCONFIRMED');
   }
 }

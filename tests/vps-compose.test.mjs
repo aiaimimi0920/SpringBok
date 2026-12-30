@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { localTarget, executeCompose } from '../src/vps/compose.mjs';
+import { localTarget, executeCompose, baselineRestored, composeResult } from '../src/vps/compose.mjs';
 import { vpsTransaction } from '../cloud/vps-store.mjs';
 
 const [previous, image] = ['1', '2'].map(c => `sha256:${c.repeat(64)}`);
@@ -28,7 +28,7 @@ function engine(options = {}) {
       case 'compose': {
         assert.deepEqual(args.slice(1, 7), ['-p', policy.project, '-f', policy.composeFile, '-f', '-']);
         const override = JSON.parse(stdin);
-        assert.deepEqual(override, { services: { api: { image: `${profile.repository}@${image}` } } });
+        assert.deepEqual(override, { services: { api: { image: `${profile.repository}@${options.expected ?? image}` } } });
         if (args[7] === 'up') {
           if (options.failUp) throw new Error('uncertain'); current = image; return '';
         }
@@ -69,9 +69,20 @@ test('Compose fails closed on wrong deployment, runtime, policy, credentials or 
   assert.equal(executeCompose(local, { ...request, action: 'deploy', previous: null }, e.invoke), 'rejected');
   assert.deepEqual(e.writes(), []); assert.equal(executeCompose(local, request, engine({ failUp: true }).invoke), 'unknown');
 });
+test('VPS baseline probes are read-only and distinguish original, wrong and missing services', () => {
+  for (const initial of [previous, image, null]) {
+    const e = engine({ initial, expected: previous });
+    assert.equal(baselineRestored(local, request, e.invoke), initial === previous);
+    assert.deepEqual(e.writes(), []);
+    const install = engine({ initial });
+    assert.equal(baselineRestored(local, { ...request, action: 'deploy', previous: null }, install.invoke), initial === null);
+    assert.deepEqual(install.writes(), []);
+  }
+  assert.deepEqual(composeResult(local, request, engine({ failUp: true }).invoke), { outcome: 'unknown', code: 'COMPOSE_UNCONFIRMED' });
+});
 test('VPS queued jobs expire, claimed jobs fence late reports and cannot be retried', () => {
   let state;
-  const sql = { exec(query, raw) { if (raw) state = raw; return { toArray: () => state ? [{ state }] : [] }; } };
+  const sql = { exec(query, raw) { if (query.startsWith('INSERT')) state = raw; return { toArray: () => state ? [{ state }] : [] }; } };
   const scope = { ownerId: id, nodeId: randomUUID(), enrollmentId: randomUUID() };
   const run = (op, value, now) => vpsTransaction(sql, scope, op, value, now).result;
   const poll = { protocolVersion: 2, target: local.target }, input = { protocolVersion: 2, operation: 'vps-compose', ...scope, request, planDigest: image };

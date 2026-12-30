@@ -57,7 +57,10 @@ export class ConnectionVault extends Vault {
   simulate(host, key, { mode, plan, credentials, files }) {
     if (!!host.iap !== !!key.serviceAccount || key.serviceAccount?.private_key_id === 'b'.repeat(40)) throw new Error('identity');
     if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
+    if (mode === 'inspect' && plan.project === 'sb-drift') return { status:'unstarted',code:'ENV_CHECKSUM_DRIFT' };
     if (['probe','inspect'].includes(mode)) return { status:'ready' };
+    if (mode === 'abort') return { status:'baseline', taskId:plan.taskId, instance:plan.instance,
+      head:plan.head, image:plan.project === 'sb-wrong' ? plan.image : plan.previous };
     if (mode === 'version') return { status:'ready', tag:'V1.2.0', commit:'a'.repeat(40) };
     if (mode === 'resolve') {
       if (plan.image !== null || !plan.release) throw new Error('ambiguous');
@@ -68,6 +71,11 @@ export class ConnectionVault extends Vault {
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY)');
       this.ctx.storage.sql.exec('INSERT INTO calls VALUES(?)', plan.taskId);
       if (plan.project === 'sb-lost') throw new Error('lost receipt');
+      if (['sb-failed','sb-wrong','sb-injected','sb-timeout'].includes(plan.project) ||
+          (plan.project === 'sb-original' && plan.action === 'update')) {
+        const code = plan.project === 'sb-injected' ? 'private diagnostic' : plan.project === 'sb-timeout' ? 'COMPOSE_UNCONFIRMED' : 'COMPOSE_EXIT';
+        return { status:'unconfirmed',taskId:plan.taskId,instance:plan.instance,image:plan.image,code };
+      }
     }
     const result = { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
     if (plan.action === 'verify-api') result.apiAuth = 'verified';

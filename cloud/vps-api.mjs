@@ -13,7 +13,7 @@ const mailbox = (env, context) => env.NODES.get(env.NODES.idFromName(nodeMailbox
 export async function nodeVpsRequest(request, env, readBody) {
   if (!vpsEnabled(env)) return reply({ error: 'VPS disabled' }, 503);
   const url = new URL(request.url);
-  const match = /^\/node\/v2\/vps\/execute\/([a-f0-9]{64})\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/(poll|report)$/.exec(url.pathname);
+  const match = /^\/node\/v2\/vps\/execute\/([a-f0-9]{64})\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/(poll|report|resolution)$/.exec(url.pathname);
   if (!match || !isUuid(match[2]) || !isUuid(match[3]) || request.method !== 'POST') return reply({ error: 'unknown VPS route' }, 404);
   const auth = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') ?? '');
   if (!auth || url.protocol !== 'https:' || url.search || request.headers.has('cookie') ||
@@ -26,9 +26,9 @@ export async function nodeVpsRequest(request, env, readBody) {
 
 export async function adminVpsRequest(request, env, session, readBody) {
   if (!vpsEnabled(env) || env.ENABLE_CATALOG !== 'yes' || !env.REGISTRY) return reply({ error: 'VPS disabled' }, 503);
-  const url = new URL(request.url), match = /^\/api\/admin\/nodes\/([a-f0-9-]{36})\/vps(?:\/(preview|submit|cancel))?$/.exec(url.pathname);
+  const url = new URL(request.url), match = /^\/api\/admin\/nodes\/([a-f0-9-]{36})\/vps(?:\/(preview|submit|cancel|authorize-abort))?$/.exec(url.pathname);
   if (!match || !isUuid(match[1]) || request.method !== (match[2] ? 'POST' : 'GET')) return reply({ error: 'unknown VPS route' }, 404);
-  if (!session.email || url.search || (match[2] && (request.headers.get('origin') !== session.origin ||
+  if (!session.email || session.management || session.automation || session.apiKey || url.search || (match[2] && (request.headers.get('origin') !== session.origin ||
       !sameProof(request.headers.get('x-csrf-token'), await signSession(session, 'csrf', null))))) return reply({ error: 'VPS denied' }, 403);
   try {
     const context = { ownerId: session.actor, nodeId: match[1] }, operation = match[2] ?? 'snapshot';

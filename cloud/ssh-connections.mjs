@@ -5,6 +5,9 @@ import { openToken, sealToken } from './connections-crypto.mjs';
 import { generateKey } from './ssh-client.mjs';
 import { serviceIdentity } from './ssh-iap-auth.mjs';
 
+export function ensureFailures(sql) {
+  sql.exec('CREATE TABLE IF NOT EXISTS ssh_failures (task TEXT PRIMARY KEY, code TEXT NOT NULL, resolved INTEGER)');
+}
 export function initialize(vault, owner) {
   vault.guard(owner);
   need(vault.env.ENABLE_ADMIN === 'yes' && vault.env.ENABLE_SSH_PUSH === 'yes');
@@ -15,6 +18,7 @@ export function initialize(vault, owner) {
     sql.exec('CREATE TABLE ssh_tasks (id TEXT PRIMARY KEY, slot TEXT NOT NULL, plan TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, sealed TEXT)');
     sql.exec('CREATE INDEX ssh_slot ON ssh_tasks(slot)');
   } else need(tables.length === 2);
+  ensureFailures(sql);
   return sql;
 }
 

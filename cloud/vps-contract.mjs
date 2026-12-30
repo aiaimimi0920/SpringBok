@@ -40,9 +40,17 @@ export function plan(value, scope) {
   return { ...fields, planDigest: value.planDigest };
 }
 export function receipt(value, input) {
-  exact(value, ['protocolVersion', 'requestId', 'planDigest', 'outcome', 'image']);
+  const diagnostic = Object.hasOwn(value, 'code');
+  exact(value, ['protocolVersion', 'requestId', 'planDigest', 'outcome', 'image', ...(diagnostic ? ['code'] : [])]);
   const { protocolVersion, requestId, planDigest, outcome, image } = value;
   checkVps(protocolVersion === 2 && requestId === input.request.requestId && planDigest === input.planDigest);
   checkVps(['healthy', 'rejected', 'unknown'].includes(outcome) && image === (outcome === 'healthy' ? input.request.image : null));
-  return { protocolVersion, requestId, planDigest, outcome, image };
+  if (diagnostic) {
+    const allowed = outcome === 'rejected' ? ['PREFLIGHT_FAILED', 'CONFIG_INVALID', 'DEPENDENCY_UNHEALTHY', 'IMAGE_PULL_FAILED',
+      'BASELINE_CHANGED', 'VERIFY_FAILED'] : outcome === 'unknown' ? ['COMPOSE_EXIT', 'COMPOSE_UNCONFIRMED', 'POSTCHECK_FAILED'] : [];
+    checkVps(allowed.includes(value.code) && (outcome !== 'unknown' || input.request.action !== 'verify'));
+  }
+  return { protocolVersion, requestId, planDigest, outcome, image, ...(diagnostic ? { code: value.code } : {}) };
 }
+
+export const canResolve = proof => proof?.outcome === 'unknown' && ['COMPOSE_EXIT', 'POSTCHECK_FAILED'].includes(proof.code);

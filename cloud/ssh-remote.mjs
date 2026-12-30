@@ -1,95 +1,12 @@
 import { bodyLimitProgram } from './ssh-body-limits.mjs';
 
-// Run inside the verified container, never against a host port that could be rebound.
-// The expected key and optional retired key arrive via stdin, not exec arguments.
-export const gatewayProbe = String.raw`
-async function check() {
-  const [current, retired] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-  if (!current || process.env.GATEWAY_API_KEY !== current) throw new Error();
-  const rejected = retired ?? require('node:crypto').randomUUID();
-  const requests = [[null, 401], [current, 200], [rejected, 401]];
-  for (const [key, expected] of requests) {
-    const result = await fetch('http://127.0.0.1:4200/v1/models', {
-      redirect:'error', signal:AbortSignal.timeout(3500), headers:key ? { authorization:'Bearer '+key } : {},
-    });
-    await result.body?.cancel();
-    if (result.status !== expected) throw new Error();
-  }
-  process.stdout.write('verified');
-}
-check().catch(() => process.exit(1));
-`;
-
-// Check the configured origin and actual management readiness using only container-local HTTP.
-export const publicOriginProbe = String.raw`
-const expected = require('node:fs').readFileSync(0,'utf8');
-async function check() {
-  if (process.env.GATEWAY_PUBLIC_BASE_URL !== expected || !process.env.GATEWAY_MANAGEMENT_TOKEN) throw new Error();
-  const response = await fetch('http://127.0.0.1:4200/v1/internal/gateway/readiness', {
-    redirect:'error', signal:AbortSignal.timeout(5000), headers:{authorization:'Bearer '+process.env.GATEWAY_MANAGEMENT_TOKEN}
-  });
-  if (!response.ok) throw new Error();
-  const {readiness} = await response.json();
-  if (readiness?.ok !== true || readiness?.checks?.publicBaseUrl !== true) throw new Error();
-  process.stdout.write('verified');
-}
-check().catch(() => process.exit(1));
-`;
-
-// Fixed, read-only snapshot of the managed Gateway object volume. No paths or
-// credential contents are returned. Reject unexpected aliases and symlinks.
-export const storageProbe = String.raw`
-const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const mode = fs.readFileSync(0,'utf8');
-if (!['before','after'].includes(mode)) throw new Error();
-const driver = process.env.AI_GATEWAY_OBJECT_STORAGE_DRIVER;
-const root = process.env.AI_GATEWAY_OBJECT_STORAGE_LOCAL_DIR;
-if (process.env.OBJECT_STORAGE_DRIVER || process.env.OBJECT_STORAGE_LOCAL_DIR ||
-    process.env.CREDENTIAL_OBJECT_STORAGE_LOCAL_DIR) throw new Error();
-const configured = driver === 'local' && root === '/data/objects';
-if (mode === 'after' ? !configured : !(configured || (!driver && !root))) throw new Error();
-let count = 0, bytes = 0, directories = 0;
-const hash = crypto.createHash('sha256');
-function walk(base, rel = '', old = false) {
-  const full = path.join(base, rel);
-  let stat;
-  try { stat = fs.lstatSync(full); } catch (e) { if (e.code === 'ENOENT' && !rel) return; throw e; }
-  if (stat.isSymbolicLink()) throw new Error();
-  if (stat.isDirectory()) {
-    if (++directories > 4096 || rel.split(path.sep).length > 32) throw new Error();
-    for (const name of fs.readdirSync(full).sort()) walk(base, path.join(rel,name),old);
-  } else {
-    if (old || !stat.isFile() || ++count > 4096 || (bytes += stat.size) > 64*1024*1024) throw new Error();
-    const fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    try {
-      const actual = fs.fstatSync(fd);
-      if (!actual.isFile() || actual.dev !== stat.dev || actual.ino !== stat.ino || actual.size !== stat.size) throw new Error();
-      hash.update(JSON.stringify([rel,stat.size]));
-      const chunk = Buffer.alloc(Math.min(65536, stat.size + 1));
-      let left = stat.size;
-      while (left) {
-        const n = fs.readSync(fd,chunk,0,Math.min(chunk.length,left),null);
-        if (!n) throw new Error();
-        hash.update(chunk.subarray(0,n)); left -= n;
-      }
-      if (fs.readSync(fd,chunk,0,1,null) || fs.fstatSync(fd).mtimeMs !== actual.mtimeMs) throw new Error();
-    } finally { fs.closeSync(fd); }
-  }
-}
-if (!configured) {
-  // Do not discard any objects still in the old container filesystem.
-  if (process.cwd() !== '/app') throw new Error();
-  walk('/app/.runtime/ai-gateway-objects','',true);
-}
-if (!fs.lstatSync('/data').isDirectory()) throw new Error();
-walk('/data/objects');
-process.stdout.write(JSON.stringify({ count, digest:hash.digest('hex') }));
-`;
+import { gatewayProbe, publicOriginProbe, storageProbe } from './ssh-probes.mjs';
+export { gatewayProbe, publicOriginProbe, storageProbe };
 
 // Single fixed program. SSH invokes the login shell, so no plan or secret goes in the command.
 // JSON on stdin is data only. Docker runs with an argv array and a fixed local socket.
 export const remoteProgram = String.raw`
-import hashlib, json, os, re, secrets, socket, stat, subprocess, sys
+import fcntl, hashlib, json, os, re, secrets, socket, stat, subprocess, sys
 from pathlib import Path
 
 os.umask(0o077)
@@ -98,6 +15,7 @@ env = dict(HOME=str(home), PATH='/usr/bin:/bin', DOCKER_HOST='unix:///var/run/do
 request = json.load(sys.stdin)
 mode = request['mode']
 started = False
+code = 'HOST_CHECK_FAILED'
 
 def need(ok):
     if not ok:
@@ -116,15 +34,21 @@ def image_matches(target, refs):
     return target in refs or alias in refs
 
 def ensure_image(target, platform):
+    global code
     need(re.fullmatch(r'[a-z0-9._/-]+@sha256:[0-9a-f]{64}', target))
     def inspect():
+        global code
+        code = 'IMAGE_CHECK_FAILED'
         value = docker('image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}', target)
         actual, refs = value.split(' ', 1)
-        need(actual == platform)
+        if actual != platform:
+            code = 'ARCH_MISMATCH'
+            raise ValueError()
         return json.loads(refs)
     try:
         refs = inspect()
     except subprocess.CalledProcessError:
+        code = 'IMAGE_PULL_FAILED'
         docker('image', 'pull', target, timeout=90)
         refs = inspect()
     need(isinstance(refs, list) and image_matches(target, refs))
@@ -216,6 +140,7 @@ def inventory():
     return result
 
 def empty():
+    global code
     need(not os.path.lexists(root))
     need(not docker('ps', '-aq', '--filter', label))
     need(not docker('ps', '-aq', '--filter', 'name=^/'+project+'[-_](gateway|postgres|redis|web)[-_][0-9]+$'))
@@ -223,6 +148,7 @@ def empty():
         need(not docker(resource, 'ls', '-q', '--filter', label))
         need(not docker(resource, 'ls', '-q', '--filter', 'name=^' + project + '_'))
     with socket.socket() as s:
+        code = 'PORT_BIND_FAILED'
         s.bind(('127.0.0.1', plan['port']))
 
 def setup():
@@ -246,6 +172,8 @@ def setup():
     write(root/'checks', json.dumps({n:file_hash(root/n) for n in ['.env', *files]}))
 
 def match():
+    global code
+    code = 'CONFIG_CHECK_FAILED'
     owned(root, True)
     need(read(root/'instance') == identity)
     checks = read(root/'checks')
@@ -256,13 +184,25 @@ def match():
         owned(root/'postgres/initdb', True)
     for name,expected in checks.items():
         need(name in ['.env','docker-compose.yml', *profile.get('files', [])])
-        need(file_hash(root/name) == expected)
+        if file_hash(root/name) != expected:
+            if name == '.env': code = 'ENV_CHECKSUM_DRIFT'
+            raise ValueError()
+    code = 'INVENTORY_FAILED'
 
 def compose(*args):
-    docker('compose', '--project-name', project, '--env-file', '.env', '-f', 'docker-compose.yml',
-        '-f', override.name, *args, cwd=root, timeout=200)
+    global code
+    code = 'COMPOSE_UNCONFIRMED'
+    try:
+        docker('compose', '--project-name', project, '--env-file', '.env', '-f', 'docker-compose.yml',
+            '-f', override.name, *args, cwd=root, timeout=200)
+    except subprocess.CalledProcessError as error:
+        if error.returncode > 0: code = 'COMPOSE_EXIT'
+        raise
+    code = 'POSTCHECK_FAILED'
 
 def check_api(cid, current, retired=None):
+    global code
+    code = 'API_PROBE_FAILED'
     probe = ${JSON.stringify(gatewayProbe)}
     need(docker('exec', '-i', cid, 'node', '-e', probe, payload=json.dumps([current, retired])) == 'verified')
 
@@ -306,7 +246,7 @@ def storage_snapshot(cid, mode):
 
 ${bodyLimitProgram}
 def run():
-    global project, root, instance, plan, profile, label, images, identity, app, override, started
+    global project, root, instance, plan, profile, label, images, identity, app, override, started, code
     ready()
     if mode == 'probe':
         return {'status':'ready'}
@@ -338,6 +278,7 @@ def run():
         images[app] = profile['repository']+'@'+(plan['previous'] or plan['image'])
     receipt = root/(task+'.done')
     override = root/(task+'.json')
+    code = 'INVENTORY_FAILED'
     if action == 'install' and mode != 'reconcile':
         empty()
         old = {}
@@ -364,6 +305,14 @@ def run():
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
+    if mode == 'abort':
+        need(action in ('install','update','rollback') and not os.path.lexists(receipt))
+        if action != 'install':
+            need(owned(root/(task+'.started')).read_text(encoding='utf8') == task)
+            head = read(root/(plan['head']+'.done'))
+            need(head['plan']['taskId'] == plan['head'] and head['plan']['instance'] == instance and
+                head['plan']['image'] == plan['previous'] and head['ids'] == inventory())
+        return dict(status='baseline',taskId=task,instance=instance,image=plan['previous'],head=plan.get('head'))
     if mode == 'version':
         need(profile['id'] == 'gateway-standalone' and action == 'verify')
         image_id, _, _, refs, labels = image_metadata(images[app])
@@ -429,6 +378,7 @@ def run():
         need(inventory() == old and api_config()[1] == values)
     # Fetch before reserving a directory. Registry failures cannot strand an empty installation.
     if action in ('install','update','rollback'):
+        code = 'IMAGE_CHECK_FAILED'
         targets = [profile['repository']+'@'+plan['image']]
         if action == 'install':
             targets.extend(profile['dependencies'].values())
@@ -440,11 +390,13 @@ def run():
             need(profile['id'] == 'gateway-standalone' and action in ('install','update'))
             verify_image(targets[0],platform,plan['release'])
         if action == 'install':
+            code = 'INVENTORY_FAILED'
             empty()
         else:
             match()
             need(inventory() == old)
     started = True
+    code = 'SETUP_FAILED'
     if action == 'install':
         setup()
     write(root/(task+'.started'), task)
@@ -476,6 +428,7 @@ def run():
             if docker('inspect','--format','{{.State.Health.Status}}',old[app]) == 'healthy':
                 break
             time.sleep(2)
+    code = 'POSTCHECK_FAILED'
     ids = inventory()
     need(all(ids[s] == cid for s,cid in old.items() if s != app or action in ('verify','verify-api','restart')))
     result = {'status':'healthy', 'taskId':task, 'instance':instance, 'image':plan['image']}
@@ -510,12 +463,25 @@ def run():
         need(inventory() == ids and api_config()[1] == values)
         proof['envHash'] = file_hash(root/'.env')
         proof['dataVolume'] = volume
+    code = 'RECEIPT_WRITE_FAILED'
     write(receipt, json.dumps(proof))
     return result
 
+def locked_run():
+    if mode not in ('apply','abort'): return run()
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return run()
+    finally:
+        os.close(fd)
+
 try:
-    print(json.dumps(run()))
+    print(json.dumps(locked_run()))
 except Exception:
-    print(json.dumps({'status':'unconfirmed' if started else 'unstarted'}))
+    failure = dict(status='unconfirmed' if started else 'unstarted',code=code)
+    if mode == 'apply' and started:
+        failure.update(taskId=plan['taskId'], instance=instance, image=plan['image'])
+    print(json.dumps(failure))
 `;
 export const remoteCommand = `/usr/bin/python3 -I -c '${remoteProgram.replaceAll("'", "'\\''")}'`;

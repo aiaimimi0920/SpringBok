@@ -26,8 +26,29 @@ async function setup(t) {
   await call('/preview',draft(),409);
   await call('/verify',{id:host.id,revision:1});
   const preview = async patch => { const {owner,...data}=await call('/preview',draft(patch)); return { ...data,credentials:data.plan.action==='install' && data.plan.profile.service==='gateway'?credentials:null }; };
-  return { f, state, call, stub, host, draft, preview };
+  return { f, state, call, stub, host, draft, preview, ownerId };
 }
+
+test('SSH uses a separate owner timer; stale alarms and duplicate wakes cannot dispatch twice', async t => {
+  const { f, call, stub, preview, ownerId } = await setup(t);
+  const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS');
+  const timer = ns.get(ns.idFromName(`ssh-wake/v1/${ownerId}`)), vault = await stub();
+  await assert.rejects(vault.armSsh(ownerId));
+  await assert.rejects(timer.armSsh('0'.repeat(64)));
+  const input = await preview(); await call('/submit', input);
+  assert.equal(await vault.alarmAt(), null);
+  const due = await timer.alarmAt(); assert.ok(due);
+  await vault.fireAlarm(); // A legacy vault alarm only forwards the wake-up.
+  assert.equal(await timer.alarmAt(), due);
+  assert.equal((await call()).tasks[0].status, 'queued');
+  await call('/cancel', { taskId: input.plan.taskId }); await timer.fireAlarm();
+  assert.equal((await call()).tasks[0].status, 'cancelled');
+  const next = await preview(); await call('/submit', next);
+  await assert.rejects(vault.executeQueuedSsh('0'.repeat(64)));
+  await Promise.all([timer.fireAlarm(), timer.fireAlarm()]);
+  assert.equal((await call()).tasks[0].status, 'healthy');
+  assert.equal(await vault.alarmAt(), null);
+});
 
 test('Gateway release previews pin a verified digest and commit; history survives offline checks and rollback', async t => {
   const { f,state,call,stub,draft,preview } = await setup(t), github = releaseFixture(state);

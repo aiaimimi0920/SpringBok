@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { serviceFixture, updatedSha } from './service-fixture.mjs';
+import { configurePreviewFixture } from './preview-fixture.mjs';
 
-async function fixture() {
+async function fixture(staticSite = false) {
   const x = await serviceFixture(), { service, input, github, submit, receipt, machine, state } = x;
+  if (staticSite) {
+    configurePreviewFixture(x);
+    state.declaration.resources = [];
+    state.finalVersion = '2.0.1';
+  }
   const first = (await service('plan', { ...input, github, repository: 'owner/repo' })).json();
   await submit(first); receipt(await (await machine()).json());
   await service('service-state', { instanceId: first.taskId, reconcile: true });
@@ -20,12 +26,100 @@ async function fixture() {
     }
     const response = await original(request, context);
     if (url.endsWith('/actions/runs/456') && state.failRun) return Response.json({ ...await response.json(), status: 'completed', conclusion: 'failure' });
-    if (url.endsWith('/dispatches')) {const id=state.nextRunId=(state.nextRunId??788)+1;return Response.json({ ...await response.json(), workflow_run_id: id,
+    if (url.endsWith('/dispatches') && !state.useFixtureReceipt) {const id=state.nextRunId=(state.nextRunId??788)+1;return Response.json({ ...await response.json(), workflow_run_id: id,
       run_url: 'https://api.github.com/repos/owner/executor/actions/runs/'+id, html_url: 'https://github.com/owner/executor/actions/runs/'+id });}
     return response;
   };
   return { ...x, first, next };
 }
+
+const replacement = x => ({ action: 'supersede', instanceId: x.first.taskId, previousTaskId: x.next.taskId,
+  runId: 456, sourceSha: '9'.repeat(40) });
+
+test('failed no-permit update can be replaced once from the successful baseline, fencing even an approved restart', async t => {
+  const x = await fixture(true); t.after(() => x.f.close());
+  const { service, state, next, submit, first } = x, draft = replacement(x);
+  const old = { taskId: next.taskId };
+  assert.equal((await service('reconcile', old)).json().job.errorCode, 'SBA_RUN_UNCONFIRMED');
+  const { instance, ...restart } = (await service('restart-plan', old)).json();
+  const response = await service('plan', draft);
+  assert.equal(response.status, 200, response.text);
+  const plan = response.json();
+  assert.equal(plan.plan.operation.previousTaskId, first.taskId);
+  assert.equal(plan.plan.supersedes.run.runId, 456);
+  assert.equal(plan.plan.supersedes.run.requestDigest, restart.digest);
+  assert.deepEqual(plan.plan.configuration, first.plan.configuration);
+  const stale = (await service('plan', draft)).json();
+  const forged = structuredClone(plan); forged.plan.supersedes.run.runId++;
+  assert.equal((await submit(forged)).status, 409);
+  state.failRun = false;
+  assert.equal((await submit(plan)).status, 409);
+  state.failRun = true;
+  state.useFixtureReceipt = true; // Receipt fixture uses run 456, bound to the new task and digest.
+  const accepted = await submit(plan);
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.equal((await submit(stale)).status, 409);
+  assert.equal((await submit(plan)).status, 200);
+  assert.equal(state.dispatches, 3);
+  assert.equal(state.request.sourceSha, draft.sourceSha);
+  await x.f.restart();
+  assert.equal((await service('restart-submit', restart)).status, 409);
+  const archived = (await service('state', old)).json();
+  assert.equal(archived.supersededBy, plan.taskId);
+  assert.equal(archived.attempts[0].proof.requestDigest, restart.digest);
+  const ns = await x.f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+  const stub = ns.get(ns.idFromName('connected/v1/' + next.taskId));
+  await assert.rejects(stub.permit(next.taskId, restart.digest, 456));
+  state.failRun = false;
+  const permit = await x.machine();
+  assert.equal(permit.status, 200);
+  x.receipt(await permit.json(), 'succeeded', { checks: ['backup-created','data-preserved'].map(id => ({id,passed:true})) });
+  const result = (await service('service-state', {instanceId:first.taskId,reconcile:true})).json();
+  assert.equal(result.job.status, 'succeeded');
+  assert.equal(result.history[1].supersededBy, plan.taskId);
+  assert.equal(result.lane.status, 'not-held');
+});
+
+test('replacement refuses a job after permit delivery even if the provider reports failure', async t => {
+  const x = await fixture(true); t.after(() => x.f.close());
+  x.state.failRun = false;
+  x.state.runStatus = 'in_progress';
+  assert.equal((await x.machine()).status, 200);
+  x.state.failRun = true;
+  assert.equal((await x.service('plan', replacement(x))).status, 409);
+  assert.equal(x.state.dispatches, 2);
+});
+
+test('interrupted fencing can be resumed with the same failed run but cannot restart it', async t => {
+  const x = await fixture(true); t.after(() => x.f.close());
+  const old = { taskId: x.next.taskId }, draft = replacement(x);
+  await x.service('reconcile', old);
+  const plan = (await x.service('plan', draft)).json();
+  const owner = (await x.f.call('/api/admin/state', x.session)).json().ownerId;
+  const ns = await x.f.mf.getDurableObjectNamespace('CONNECTED_TASKS');
+  const stub = ns.get(ns.idFromName('connected/v1/' + old.taskId));
+  await stub.fenceUnstartedUpdate(owner, { ...plan.plan.supersedes.run, verifiedAt: Date.now() });
+  await x.f.restart();
+  assert.equal((await x.service('restart-plan', old)).status, 409);
+  const resumed = await x.service('plan', draft);
+  assert.equal(resumed.status, 200, resumed.text);
+  assert.equal((await x.submit(resumed.json())).status, 200);
+  assert.equal(x.state.dispatches, 3);
+});
+
+test('replacement refuses a missing, wrong or still live run, older version and a competing restart', async t => {
+  const x = await fixture(true); t.after(() => x.f.close());
+  const draft = replacement(x), old = {taskId:x.next.taskId};
+  assert.equal((await x.service('plan', draft)).status, 409);
+  await x.service('reconcile', old);
+  for (const patch of [{runId:undefined}, {runId:900}, {sourceSha:updatedSha}])
+    assert.equal((await x.service('plan', {...draft,...patch})).status, 409);
+  const target = (await x.service('plan', draft)).json();
+  const { instance, ...restart } = (await x.service('restart-plan', old)).json();
+  assert.equal((await x.service('restart-submit', restart)).status, 200);
+  assert.equal((await x.submit(target)).status, 409);
+  assert.equal(x.state.dispatches, 3);
+});
 
 test('unstarted update restart preserves the exact request and old proof, dispatches once and rejects old run', async () => {
   const { f, next, api, state, token, machine, session } = await fixture();

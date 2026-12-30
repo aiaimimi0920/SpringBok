@@ -268,7 +268,7 @@ export class DeploymentLocks extends DurableObject {
   // A negative claim occupies only the old task ID, never a resource or a lane.
   // Even an older claimant sees a conflicting identity. Omitting instanceId keeps
   // this tombstone outside the successful instance's claim chain.
-  checkSupersession(owner, instanceId, parentTaskId, taskId, digest, scope, seal) {
+  checkSupersession(owner, instanceId, parentTaskId, taskId, digest, scope, seal, fencedRun = false) {
     ownerId(owner); connectedTaskId(instanceId); connectedTaskId(parentTaskId); connectedTaskId(taskId);
     requireSba(taskId !== instanceId && taskId !== parentTaskId && /^[a-f0-9]{64}$/.test(digest) && typeof seal === 'boolean');
     return this.ctx.storage.transactionSync(() => {
@@ -278,7 +278,21 @@ export class DeploymentLocks extends DurableObject {
         !parent.superseded && (scope === null || scope === parent.scope));
       const identity = canonicalSba({ owner, taskId, superseded: { instanceId, parentTaskId, digest } });
       const prior = sql.exec('SELECT identity FROM deployment_claims WHERE task=?', taskId).toArray()[0];
-      requireSba(!prior || prior.identity === identity);
+      if (fencedRun) requireSba(prior);
+      if (fencedRun && prior.identity !== identity) {
+        const claim = JSON.parse(prior.identity);
+        requireSba(scope && claim.owner === owner && claim.instanceId === instanceId && claim.taskId === taskId &&
+          claim.previousTaskId === parentTaskId && claim.scope === scope && claim.digest === digest && !claim.domainMigration &&
+          canonicalSba(claim.resourceKeys) === canonicalSba(parent.resourceKeys) && activeTask(sql, taskId));
+        requirePlan(sql.exec('SELECT COUNT(*) AS n FROM deployment_claims').one().n < 4096, 'capacity-limit-reached');
+        if (seal) {
+          // The old job is durably fenced first. Preserve every resource key and every other lane.
+          sql.exec('UPDATE deployment_claims SET identity=? WHERE task=?', identity, taskId);
+          releaseLane(sql, taskId);
+        }
+        return { sealed: seal };
+      }
+      requireSba(fencedRun ? prior?.identity === identity : !prior || prior.identity === identity);
       availableLane(sql, owner, scope);
       requirePlan(sql.exec('SELECT COUNT(*) AS n FROM deployment_claims').one().n + (prior ? 1 : 2) <= 4096, 'capacity-limit-reached');
       if (seal && !prior) sql.exec('INSERT INTO deployment_claims VALUES(?,?)', taskId, identity);

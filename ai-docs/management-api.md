@@ -132,7 +132,9 @@ if (services.length) {
 
 普通升级可以直接选择更高版本。如果中间版本已经登记且 `service-state` 返回 `canSupersede: true`，可用管理站的“替换升级”或上述 `supersede` 计划。确认前核对 `plan.supersedes` 的 `taskId`、`digest`、`application`，以及 `plan.operation.previousTaskId` 指向的实际成功任务。两者不应相同。检查新版本、预检、资源和配置，再按标准 `submit` 确认。不要先恢复中间版本。
 
-新计划仍执行 `update`。旧任务的 `state` 返回 `status: 'superseded'`、`job: null`、`supersededBy` 和 `supersededAt`（毫秒）；`history` 中新任务的 `supersedes` 是旧任务 ID。被替换不等于新版本部署成功，须核对新任务的认证回执。详见[生命周期](lifecycle.md)。
+已派发但未领许可的失败升级另有一条仅限管理 API 的路径，不依赖管理站的 `canSupersede`。先 `reconcile`，确认实例头为 `unknown`、`SBA_RUN_UNCONFIRMED` 且无许可和结果，向 `plan` 提交 `{action:'supersede', instanceId, previousTaskId, sourceSha, runId}`。`previousTaskId` 是失败任务，`runId` 是该任务首次派发的正整数运行 ID。只适用于单账号、独立 Worker 与域名、无附加资源和业务秘密的普通升级。核对 `plan.supersedes.run` 中的 `runId`、`requestDigest`、`executorSha` 和 `conclusion: 'failure'`。计划与提交都须通过 GitHub 核验；取消、超时、已重启、已有检查点或许可均不可替换。提交中断且原任务仍为实例头时，若见 `SBA_UPDATE_FENCED`，按 `attempts` 中的原 `runId` 重新申请计划，不重启原任务。
+
+新计划仍执行 `update`。旧任务的 `state` 返回 `status: 'superseded'`、`job: null`、`supersededBy` 和 `supersededAt`（毫秒）；已派发的失败证据保留在 `attempts`。`history` 中新任务的 `supersedes` 是旧任务 ID。被替换不等于新版本部署成功，须核对新任务的认证回执。详见[生命周期](lifecycle.md)。
 
 ## 目录、加入和历史
 

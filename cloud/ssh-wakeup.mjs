@@ -40,8 +40,3 @@ export function forwardLegacySsh(vault) {
   if (!exists(sql, 'ssh_tasks') || !sql.exec("SELECT 1 FROM ssh_tasks WHERE status='queued' LIMIT 1").toArray().length) return;
   return scheduleSsh(vault, sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner);
 }
-
-export function checkSshTarget({ env, ctx }, owner) {
-  need(ctx.id.toString() === vaultId(env, owner).toString());
-  need(ctx.storage.sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner === owner);
-}

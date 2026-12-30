@@ -2,6 +2,7 @@ import { sameProof, signSession } from './access.mjs';
 import { adminOperation } from './admin.mjs';
 import { isUuid } from './catalog-contract.mjs';
 import { deploymentActions } from './deployment-api.mjs';
+import { recoveryEnabled, recoverySnapshot } from './control-recovery.mjs';
 import { exactSba, requireSba, sbaDigest } from './sba-control.mjs';
 
 const prefix = '/api/v1/admin';
@@ -60,11 +61,14 @@ export async function managementKeyRequest(request, env, readBody) {
   if (!/^Bearer sbm_[a-f0-9]{64}$/.test(authorization) || !sameProof(await sbaDigest(authorization.slice(7)), grant.keySha256)) {
     return reply({ error: 'management-api-unauthorized' }, 401);
   }
-  if (!allowed(request.method, route)) return reply({ error: 'management-api-denied' }, 403);
+  const recovery = recoveryEnabled(env), snapshot = '/recovery-snapshot';
+  if (!allowed(request.method, route) && !(recovery && request.method === 'GET' && route === snapshot)) return reply({ error: 'management-api-denied' }, 403);
   const session = { actor: grant.ownerActor, origin, management: grant, proofKey: grant.proofKey };
   try {
     if (route === '/session') return reply({ ownerId: session.actor, csrf: await signSession(session, 'csrf', null),
-      authentication: { type: 'management-api-key', expiresAt: grant.expiresAt }, adminOrigin: env.ADMIN_ORIGIN, routes });
+      authentication: { type: 'management-api-key', expiresAt: grant.expiresAt }, adminOrigin: env.ADMIN_ORIGIN,
+      routes: recovery ? { ...routes, GET: [...routes.GET, snapshot] } : routes });
+    if (route === snapshot) return reply(await recoverySnapshot(env, session.actor));
     // Preserve each handler's own CSRF, body limits, confirmation and feature gates. Do not forward credentials.
     url.pathname = '/api/admin' + route;
     const forwarded = new Request(url, request);

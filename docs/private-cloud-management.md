@@ -18,6 +18,18 @@
 - JWKS 仅取自固定团队的 `/cdn-cgi/access/certs`，不跟随重定向，限制 3 秒和 64 KiB。缓存最长 5 分钟，未知 kid 有 30 秒冷却；无有效密钥时拒绝访问。不能保证全局即时登出。
 - `assets.run_worker_first` 让静态资产也经过 Worker。`/` 与 `/services` 映射到服务页，旧固定任务和目录在 `/history`。具体路由和操作见[手测指南](deployment-connections-testing.md)。`cloud/wrangler.jsonc` 是默认模板，不是线上配置或账单承诺。
 
+## 控制面连续性
+
+平时保留已核验的 `ownerId` 和独立保管的保险库密钥。默认人类 owner 仍是 `SHA-256(UTF8(JSON.stringify([issuer, sub])))` 的小写十六进制。更换身份源时，运维人员必须独立核对新主体和原有 owner；在受控 Worker 配置设置 `ADMIN_OWNER_BINDING`，JSON 只含 `accessActor`（按新主体计算）及 `logicalOwnerId`（原 owner），均为 64 位小写十六进制。先确认原保险库存在、可读，再安排身份切换和旧主体撤权。配置生效后仅该新主体可经原有 JWT、单邮箱及来源检查进入原 owner；找不到原库、配置错误或仅邮箱匹配均拒绝，不初始化、不迁表。机器委托与两类 key 仍需分别核对或撤销。回退时要恢复旧主体和配套 Access 配置，不能只删除映射。
+
+可按[管理 API](../ai-docs/management-api.md)导出和离线核验加密索引。优先在业务静止时取样，分开保管密钥和密文。需人工核对时在受限进程以 `scripts/control-snapshot.mjs` 的 `openSnapshot(bytes, owner, key)` 读取，比较原始对象、锁与平台现场，不输出到日志。快照不替代原库、单独保管的秘密和任务证据；有缺口时停止写入，逐任务核对，不清理未知占用。
+
+## 仅代码更新的版本晋升
+
+不要直接发布 `cloud/wrangler.jsonc`。先核对受审 main SHA、账号与 Worker，按生产配置**仅上传**候选版本，注释须为 `SpringBok main <完整 SHA>`，单独核实构建来源，注释不是来源证明。迁移、密钥轮换、开关或域名变更必须另行评审，不走此路径。只在本次进程注入 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`ADMIN_ORIGIN`、`SPRINGBOK_DOMAINS`（管理员、管理 API、执行器三个预期主机名，逗号分隔）、`SPRINGBOK_BASE_VERSION`、`SPRINGBOK_CANDIDATE_VERSION` 与 `SPRINGBOK_MAIN_SHA`。
+
+`node scripts/deploy-control-plane.mjs` 默认只读，对固定 `springbok` 校验单版本 100% 流量、域名、无调度、关闭开发与预览域、必要开关、绑定、运行配置与处理器。秘密只能比较绑定元数据，不能证明值未变。仅获当次授权后加 `--promote`，串行发布，切换前复读基线，切换后复核流量及配置，再独立验证登录与管理业务。复读不是原子锁；并发变更或回执不明须先查现场，脚本不重试、不回滚。
+
 ## 写操作边界
 
 管理请求的 owner 由服务端身份决定。POST 需要同源 JSON 与会话绑定的 CSRF；计划类操作还要核对确认摘要、期限及最新状态。不能将某一入口的签名交给另一入口。服务页会刷新活动任务状态，读失败或切页不代表写入回滚。

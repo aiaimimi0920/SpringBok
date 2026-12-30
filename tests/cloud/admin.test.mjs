@@ -1,6 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { adminFixture } from './admin-fixture.mjs';
+import { adminFixture, issuer } from './admin-fixture.mjs';
+import { createHash, randomBytes } from 'node:crypto';
+
+test('operator pin binds only a verified replacement subject to an existing logical owner', async t => {
+  const f = await adminFixture({ ENABLE_CONNECTIONS: 'yes', CONNECTIONS_ENCRYPTION_KEY: randomBytes(32).toString('hex') }, { connections: true });
+  t.after(() => f.close());
+  const path = '/api/admin/state', before = (await f.call(path)).json();
+  assert.equal((await f.call('/api/admin/connections')).status, 200);
+  const sub = 'replacement', token = f.jwt({ sub });
+  const accessActor = createHash('sha256').update(JSON.stringify([issuer, sub])).digest('hex');
+  const pin = { accessActor, logicalOwnerId: before.ownerId };
+  assert.equal((await f.call(path, { token })).json().ownerId, accessActor);
+  f.bindings.ADMIN_OWNER_BINDING = JSON.stringify(pin);
+  await f.restart();
+  const after = (await f.call(path, { token })).json();
+  assert.equal(after.ownerId, before.ownerId);
+  assert.notEqual(after.csrf, before.csrf);
+  assert.equal((await f.call(path)).status, 403);
+  assert.equal((await f.call(path, { token: f.jwt({ sub, email: 'other@example.invalid' }) })).status, 403);
+  for (const invalid of [{ ...pin, extra: true }, { ...pin, logicalOwnerId: 'f'.repeat(64) }, {}]) {
+    f.bindings.ADMIN_OWNER_BINDING = JSON.stringify(invalid);
+    await f.restart();
+    assert.equal((await f.call(path, { token })).status, 403);
+  }
+});
 test('Access login return can enter services and history without allowing cross-site APIs', async () => {
   const f = await adminFixture();
   try {

@@ -3,6 +3,7 @@ import { recheckModules } from './module-plan.mjs';
 import { readTiming, performanceSample } from './performance.mjs';
 import { SbaDeployment, needsDispatchDiscovery } from './sba-store.mjs';
 import { ownerId } from './connections-contract.mjs';
+import { lockIndex } from './control-recovery.mjs';
 import { sbaPolicy, connectedSbaPolicy, sbaRequest, sbaDigest, canonicalSba, requireSba, requirePlan, exactSba } from './sba-control.mjs';
 import { importedId } from './service-import.mjs';
 import { cancellationRecord } from './deployment-cancellation.mjs';
@@ -263,6 +264,7 @@ export class ConnectedDeployment extends SbaDeployment {
   recoverAuthorized(){throw new Error('connected recovery not authorized');}
 }
 export class DeploymentLocks extends DurableObject {
+  recoveryIndex(owner, account) { return lockIndex(this, owner, account); }
   // A negative claim occupies only the old task ID, never a resource or a lane.
   // Even an older claimant sees a conflicting identity. Omitting instanceId keeps
   // this tombstone outside the successful instance's claim chain.

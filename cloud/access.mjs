@@ -83,5 +83,19 @@ export async function accessSession(request, env) {
     return { token, origin, actor: a.ownerActor, automation: a, proofKey: env.SBA_AUTOMATION_PROOF_KEY };
   }
   if (typeof payload.sub !== 'string' || payload.sub.length < 1 || payload.sub.length > 128 || typeof payload.email !== 'string' || payload.email.toLowerCase() !== allowed[0]) throw new Error('admin not permitted');
-  return { token, origin, email: payload.email, actor: hex(await crypto.subtle.digest('SHA-256', encode(JSON.stringify([issuer, payload.sub])))) };
+  let actor = hex(await crypto.subtle.digest('SHA-256', encode(JSON.stringify([issuer, payload.sub]))));
+  // A pin replaces the human subject, not the vault. Never infer continuity from email.
+  if (env.ADMIN_OWNER_BINDING !== undefined) {
+    const raw = env.ADMIN_OWNER_BINDING;
+    if (typeof raw !== 'string' || raw.length > 512) throw new Error('invalid owner binding');
+    const pin = JSON.parse(raw);
+    if (!pin || Object.keys(pin).sort().join(',') !== 'accessActor,logicalOwnerId' || pin.accessActor !== actor ||
+        typeof pin.logicalOwnerId !== 'string' || !/^[a-f0-9]{64}$/.test(pin.logicalOwnerId) || env.ENABLE_CONNECTIONS !== 'yes') {
+      throw new Error('admin not permitted');
+    }
+    const vault = env.CONNECTIONS.get(env.CONNECTIONS.idFromName(`connections/v1/${pin.logicalOwnerId}`));
+    if (await vault.confirmOwner(pin.logicalOwnerId) !== true) throw new Error('owner unavailable');
+    actor = pin.logicalOwnerId;
+  }
+  return { token, origin, email: payload.email, actor };
 }

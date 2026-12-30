@@ -206,21 +206,61 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
   return { taskId: task.id, status: row(sql, task.id).status };
 }
 
-// Only the queued -> running winner may prepare. Commit executing before any mutating SSH call.
-// An alarm retry cannot repeat a write, even if a previous isolate died mid-command.
-export async function runSshJob(vault, execute = executeSsh, fetchFiles = checkedFiles) {
-  const storage = vault.ctx.storage, sql = storage.sql;
-  const task = busy(sql);
-  if (task?.status !== 'queued') return;
-  transition(sql, task.id, 'queued', 'running');
-  let phase = 'running';
-  const fail = (status, code) => storage.transactionSync(() => {
-    ensureFailures(sql); // A legacy job can be rejected before initialize when SSH was disabled.
+function failed(storage, task, phase, status, code) {
+  const { sql } = storage;
+  storage.transactionSync(() => {
+    ensureFailures(sql);
     transition(sql, task.id, phase, status);
     sql.exec('INSERT INTO ssh_failures VALUES(?,?,NULL)', task.id, code);
   });
+}
+
+// Re-arm before network I/O. Only a bound terminal envelope can prove a pre-write
+// failure: an unstarted SSH *read* says nothing about the original dispatch.
+async function collect(vault, owner, task, execute) {
+  const { storage } = vault.ctx, { sql } = storage;
+  const unknown = () => failed(storage, task, 'executing', 'unknown', 'SSH_UNCONFIRMED');
+  if (Date.now() - task.created >= 900000) return unknown();
+  await scheduleSsh(vault, owner, true);
+  let plan, envelope;
   try {
-    const owner = sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner;
+    initialize(vault, owner);
+    plan = JSON.parse(task.plan);
+    const host = hostRow(sql, plan.connection);
+    need(task.id === plan.taskId && task.slot === slot(plan) && host.meta.status === 'ready' && host.meta.revision === plan.revision);
+    envelope = await execute(host.meta, await unlock(vault, owner, host), { mode:'collect', plan });
+    need(same(host, hostRow(sql, plan.connection)));
+  } catch { return; } // A lost read is retried only within the original window.
+  if (row(sql, task.id).status !== 'executing' || envelope?.status !== 'finished') return;
+  try {
+    exact(envelope, ['status','taskId','result']);
+    need(envelope.taskId === task.id);
+    const { result } = envelope;
+    if (result.status === 'unstarted') return failed(storage, task, 'executing', 'rejected', rejection(result));
+    if (result.status === 'unconfirmed') {
+      exact(result, ['status','code','taskId','instance','image']);
+      need(afterWrite.includes(result.code) && result.taskId === task.id && result.instance === plan.instance && result.image === plan.image);
+      return failed(storage, task, 'executing', 'unknown', result.code);
+    }
+    receipt(plan, result);
+  } catch { return unknown(); }
+  transition(sql, task.id, 'executing', 'healthy');
+}
+
+// Only the queued -> running winner may prepare. Never dispatch from an alarm retry.
+export async function runSshJob(vault, execute = executeSsh, fetchFiles = checkedFiles) {
+  const storage = vault.ctx.storage, sql = storage.sql;
+  const task = busy(sql);
+  const owner = sql.exec('SELECT owner FROM connection_owner WHERE id=1').one().owner;
+  if (task?.status === 'executing') return collect(vault, owner, task, execute);
+  if (task?.status === 'running') {
+    if (Date.now() - task.created < 120000) return scheduleSsh(vault, owner, true);
+    return failed(storage, task, 'running', 'rejected', 'PREPARATION_FAILED');
+  }
+  if (task?.status !== 'queued') return;
+  transition(sql, task.id, 'queued', 'running');
+  let dispatch;
+  try {
     initialize(vault, owner);
     const plan = JSON.parse(task.plan), host = hostRow(sql, plan.connection);
     need(Date.now() - task.created < 120000 && task.id === plan.taskId && task.slot === slot(plan) &&
@@ -231,21 +271,19 @@ export async function runSshJob(vault, execute = executeSsh, fetchFiles = checke
     validateSecrets(plan, credentials);
     const files = plan.action === 'install' ? await fetchFiles(plan.profile) : null;
     const inspection = await execute(host.meta, key, { mode: 'inspect', plan });
-    if (inspection.status === 'unstarted') return fail('rejected', rejection(inspection));
+    if (inspection.status === 'unstarted') return failed(storage, task, 'running', 'rejected', rejection(inspection));
     need(inspection.status === 'ready');
-    transition(sql, task.id, phase, 'executing'); phase = 'executing';
-    await storage.sync();
-    const result = await execute(host.meta, key, { mode: 'apply', plan, files, credentials });
-    if (result.status === 'unstarted') return fail('rejected', rejection(result));
-    if (result.status === 'unconfirmed') {
-      exact(result, ['status','code','taskId','instance','image']);
-      need(afterWrite.includes(result.code) && result.taskId === task.id && result.instance === plan.instance && result.image === plan.image);
-      return fail('unknown', result.code);
-    }
-    receipt(plan, result);
-    transition(sql, task.id, phase, 'healthy');
+    const due = await scheduleSsh(vault, owner, true);
+    need(Date.now() < due && Date.now() - task.created < 120000 && same(host, hostRow(sql, plan.connection)));
+    dispatch = () => execute(host.meta, key, { mode:'dispatch', plan, files, credentials });
   } catch {
-    if (phase === 'running') fail('rejected', 'PREPARATION_FAILED');
-    else fail('unknown', 'SSH_UNCONFIRMED');
+    return failed(storage, task, 'running', 'rejected', 'PREPARATION_FAILED');
+  }
+  transition(sql, task.id, 'running', 'executing');
+  await storage.sync();
+  let ack;
+  try { ack = await dispatch(); } catch { return; } // May already be running. Collect only.
+  if (ack?.status === 'unstarted' && ack.code === 'SSH_CONNECT_FAILED' && row(sql, task.id).status === 'executing') {
+    failed(storage, task, 'executing', 'rejected', rejection(ack));
   }
 }

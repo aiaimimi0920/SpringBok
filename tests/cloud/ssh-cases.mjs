@@ -46,8 +46,54 @@ test('SSH uses a separate owner timer; stale alarms and duplicate wakes cannot d
   const next = await preview(); await call('/submit', next);
   await assert.rejects(vault.executeQueuedSsh('0'.repeat(64)));
   await Promise.all([timer.fireAlarm(), timer.fireAlarm()]);
+  await timer.fireAlarm();
   assert.equal((await call()).tasks[0].status, 'healthy');
   assert.equal(await vault.alarmAt(), null);
+});
+
+test('real SSH alarm re-arms itself while collecting a disconnected job', async t => {
+  const { f, call, preview, ownerId, stub } = await setup(t);
+  const ns = await f.mf.getDurableObjectNamespace('CONNECTIONS');
+  const timer = ns.get(ns.idFromName(`ssh-wake/v1/${ownerId}`));
+  await call('/submit',await preview({project:'sb-disconnected'}));
+  const expectAfter = async (due, status) => {
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,due-Date.now())+300));
+    for (let i=0;i<10;i++) {
+      if ((await call()).tasks[0].status === status) return;
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+    assert.fail(`SSH alarm did not reach ${status}`);
+  };
+  const first = await timer.alarmAt();
+  await expectAfter(first,'executing');
+  const next = await timer.alarmAt();
+  assert.ok(next>first);
+  await expectAfter(next,'healthy');
+  assert.equal(await (await stub()).dispatchCount(),1);
+});
+
+test('SSH dispatch survives lost acknowledgement and vault restart; reads cannot repeat or release a write', async t => {
+  const { f, call, stub, preview, ownerId } = await setup(t);
+  const input = await preview({project:'sb-disconnected'});
+  await call('/submit',input);
+  await (await stub()).executeQueuedSsh(ownerId);
+  assert.equal((await call()).tasks[0].status,'executing');
+  assert.equal((await (await stub()).rawPush())[1][0].sealed,null);
+  await f.restart();
+  const vault = await stub();
+  await Promise.all([vault.runPush(),vault.runPush()]);
+  assert.equal((await call()).tasks[0].status,'healthy');
+  assert.equal(await vault.dispatchCount(),1);
+  for (const project of ['sb-unbound','sb-pending','sb-lost']) {
+    const ticket = await preview({project}); await call('/submit',ticket); await vault.runPush();
+    if (project !== 'sb-unbound') {
+      assert.equal((await call()).tasks[0].status,'executing');
+      await vault.expirePush(); await vault.runPush();
+    }
+    assert.equal((await call()).tasks[0].status,'unknown');
+    assert.equal((await call()).tasks[0].code,'SSH_UNCONFIRMED');
+  }
+  assert.equal(await vault.dispatchCount(),4);
 });
 
 test('Gateway release previews pin a verified digest and commit; history survives offline checks and rollback', async t => {
@@ -251,7 +297,7 @@ test('SSH abort requires a bound completed failure and fresh baseline; never tru
     await call('/submit',ticket); await (await stub()).runPush();
     return { taskId:ticket.plan.taskId, revision:ticket.plan.revision };
   };
-  for (const project of ['sb-injected','sb-lost','sb-timeout','sb-wrong']) {
+  for (const project of ['sb-injected','sb-unbound','sb-timeout','sb-wrong']) {
     const ref = await run({project});
     const task = (await call()).tasks[0];
     assert.equal(task.status,'unknown');
@@ -292,6 +338,7 @@ test('SSH durable creation, CAS, encrypted inputs, exact history rollback and un
   await submit(await preview({action:'rollback'}));
   await submit(await preview({action:'restart'})); await submit(await preview({action:'verify'}));
   const lost=await preview({project:'sb-lost'}); await submit(lost); await call('/submit',lost);
+  await (await stub()).expirePush(); await (await stub()).runPush();
   assert.equal((await call()).tasks[0].status,'unknown');
   await call('/preview',draft({project:'sb-lost'}),409);
   await call('/reconcile',{taskId:lost.plan.taskId});

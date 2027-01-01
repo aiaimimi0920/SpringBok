@@ -65,6 +65,7 @@ export class ConnectionVault extends Vault {
     if (mode === 'version') return { status:'ready', tag:'V1.2.0', commit:'a'.repeat(40) };
     if (mode === 'resolve') {
       if (plan.image !== null || !plan.release) throw new Error('ambiguous');
+      if (plan.project === 'sb-private') return { status:'unstarted',code:'REGISTRY_INSPECT_FAILED' };
       return { status:'ready', image:plan.project === 'sb-malformed' ? 'latest' : 'sha256:'+'5'.repeat(64) };
     }
     if (mode === 'collect') {

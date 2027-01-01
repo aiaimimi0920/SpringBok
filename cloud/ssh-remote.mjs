@@ -1,5 +1,6 @@
 import { bodyLimitProgram } from './ssh-body-limits.mjs';
 import { backgroundProgram } from './ssh-background.mjs';
+import { imageProgram } from './ssh-images.mjs';
 
 import { gatewayProbe, publicOriginProbe, storageProbe } from './ssh-probes.mjs';
 export { gatewayProbe, publicOriginProbe, storageProbe };
@@ -27,72 +28,7 @@ def docker(*args, cwd=None, timeout=15, payload=None):
         timeout=timeout, stdin=subprocess.DEVNULL if payload is None else None, input=payload, stderr=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True).stdout.strip()
 
-def image_matches(target, refs):
-    # Docker's familiar form drops docker.io and, for official images, library/.
-    alias = target.removeprefix('docker.io/')
-    if target.startswith('docker.io/library/'):
-        alias = alias.removeprefix('library/')
-    return target in refs or alias in refs
-
-def ensure_image(target, platform):
-    global code
-    need(re.fullmatch(r'[a-z0-9._/-]+@sha256:[0-9a-f]{64}', target))
-    def inspect():
-        global code
-        code = 'IMAGE_CHECK_FAILED'
-        value = docker('image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}', target)
-        actual, refs = value.split(' ', 1)
-        if actual != platform:
-            code = 'ARCH_MISMATCH'
-            raise ValueError()
-        return json.loads(refs)
-    try:
-        refs = inspect()
-    except subprocess.CalledProcessError:
-        code = 'IMAGE_PULL_FAILED'
-        docker('image', 'pull', target, timeout=90)
-        refs = inspect()
-    need(isinstance(refs, list) and image_matches(target, refs))
-
-def image_metadata(target):
-    # Docker omits Labels on some images; direct .Config.Labels then fails the whole template.
-    fmt = '[{{json .Id}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json (index .Config "Labels")}}]'
-    return json.loads(docker('image','inspect','--format',fmt,target))
-
-def release_labels(labels):
-    return dict(tag=labels.get('org.opencontainers.image.version'),commit=labels.get('org.opencontainers.image.revision'))
-
-def verify_image(target, platform, release):
-    image_id, system, arch, refs, labels = image_metadata(target)
-    need(system+'/'+arch == platform and target in refs and release_labels(labels) == release)
-    return image_id
-
-def resolve_release(repository, release):
-    tag = release['tag']
-    need(re.fullmatch(r'V[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}', tag) and re.fullmatch('[0-9a-f]{40}', release['commit']))
-    platform = docker('version', '--format', '{{.Server.Os}}/{{.Server.Arch}}')
-    need(re.fullmatch(r'linux/[a-z0-9_]+', platform))
-    ref = repository+':'+tag
-    try:
-        cached = image_metadata(ref)
-    except subprocess.CalledProcessError:
-        cached = None
-    if cached:
-        image_id, _, _, refs, _ = cached
-        matches = [r for r in (refs or []) if r.startswith(repository+'@')]
-        if len(matches) == 1:
-            digest = matches[0].split('@')[1]
-            need(re.fullmatch('sha256:[0-9a-f]{64}',digest))
-            need(verify_image(repository+'@'+digest,platform,release) == image_id)
-            return digest
-    # One registry snapshot: the top-level digest and the target platform's OCI config.
-    raw = docker('buildx','imagetools','inspect','--format','{{.Manifest.Digest}} {{json .Image}}',ref,timeout=15)
-    digest, config = raw.split(' ',1)
-    need(re.fullmatch('sha256:[0-9a-f]{64}',digest))
-    images = json.loads(config)
-    selected = images.get(platform, images)
-    need(selected['os']+'/'+selected['architecture'] == platform and release_labels(selected['config']['Labels']) == release)
-    return digest
+${imageProgram}
 
 def ready():
     need(sys.platform == 'linux' and os.geteuid() != 0 and os.access(home, os.W_OK))

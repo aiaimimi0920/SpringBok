@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+**VPS-15 · Codex（本地定向通过）**：[Gateway 版本预览](../ai-docs/vps.md)改用完整 Git 标签引用，兼容仅按摘要预取的唯一镜像，区分 GitHub、仓库读取和镜像检查失败。真实带认证只读请求复现旧路径 422、新路径 200；匿名请求遇限流。workerd VPS、Linux SSH/IAP 12 项、直连与模拟 IAP 回环、文档 6 项、示例及站点构建通过。Linux 容器全测：云 369/373（root 触发节点保护），LF 根合同及安全 492 过、14 跳过、1 败（缺 systemd-analyze）。下一步核对 PR/main Linux CI；未发布、未验真实 VPS，不改凭据、模板或业务实例。
+
 **SBA-SUP-02 · Codex（本地完成，待 PR 和线上验证）**：管理 API 显式指定失败运行，重验 GitHub 和无许可状态，原子冻结并归档旧运行，再从成功基线替换单账号无附加资源的升级。保留永久资源键，不改变限额、执行器或凭据。共享管理 API 和验证文档同步两入口。Windows 定向恢复 10/10，文档 6/6、示例与站点构建通过；云套件 347/373，含 Linux 专用节点测试失败，SSH 单项连接中断后定向复测通过；跨平台全量 Node 在 Linux 专用路径报错且 HTTP 测试未正常收尾。下一步核对精确 PR 和 main 的 Linux CI，再验证受管升级、旧运行归档和公网结果。
 
 CTRL-DR-01 首轮 CodeQL `Potential file system race condition`：改为单一文件句柄独占创建、同步、限长读取与回验，不按路径二次打开。

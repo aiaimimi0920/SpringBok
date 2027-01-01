@@ -17,9 +17,10 @@ const beforeWrite = ['SSH_CONNECT_FAILED','HOST_CHECK_FAILED','INVENTORY_FAILED'
 const afterWrite = ['SETUP_FAILED','COMPOSE_EXIT','COMPOSE_UNCONFIRMED','POSTCHECK_FAILED','API_PROBE_FAILED',
   'CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT','INVENTORY_FAILED','RECEIPT_WRITE_FAILED'];
 const abortable = (plan, code) => ['install','update','rollback'].includes(plan.action) && ['COMPOSE_EXIT','POSTCHECK_FAILED'].includes(code);
-function rejection(result) {
+function rejection(result, resolving = false) {
   exact(result, ['status','code']);
-  need(result.status === 'unstarted' && beforeWrite.includes(result.code));
+  need(result.status === 'unstarted' && (beforeWrite.includes(result.code) ||
+    (resolving && result.code === 'REGISTRY_INSPECT_FAILED')));
   return result.code;
 }
 const apiAction = action => ['verify-api','rotate-api'].includes(action);
@@ -148,13 +149,14 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     }
     const plan = select(sql, vault.env, input, true, manifest);
     if (plan.release) {
-      await verifyRelease(plan.release);
+      try { await verifyRelease(plan.release); }
+      catch { return { errorCode: 'RELEASE_CHECK_FAILED' }; }
       need(same(select(sql, vault.env, input, true), plan));
     }
     const host = hostRow(sql, plan.connection);
     const mode = plan.release ? 'resolve' : 'inspect';
     const result = await execute(host.meta, await unlock(vault, owner, host), { mode, plan });
-    if (result.status === 'unstarted') return { errorCode: rejection(result) };
+    if (result.status === 'unstarted') return { errorCode: rejection(result, mode === 'resolve') };
     need(result.status === 'ready' && same(select(sql, vault.env, input, true, manifest), plan));
     return plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
   }

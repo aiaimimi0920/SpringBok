@@ -138,7 +138,10 @@ test('Gateway release previews pin a verified digest and commit; history survive
     {release:{...release,commit:'d'.repeat(40)}},{release:{...release,url:'fake'}},{project:'sb-malformed'}]) {
     await call('/preview',draft({...choice,...patch}),409);
   }
-  github.commit = 'c'.repeat(40); await call('/preview',draft(choice),409); github.commit = release.commit;
+  const rejected = async (patch,code) => assert.deepEqual(await call('/preview',draft({...choice,...patch}),409),
+    {error:'ssh-preflight-failed',code});
+  github.commit = 'c'.repeat(40); await rejected({},'RELEASE_CHECK_FAILED'); github.commit = release.commit;
+  await rejected({project:'sb-private'},'REGISTRY_INSPECT_FAILED');
   const first = await preview(choice);
   assert.equal(first.plan.image,image2); assert.deepEqual(first.plan.release,release);
   for (const patch of [{image},{release:releases[1]},{release:undefined}]) {
@@ -152,7 +155,7 @@ test('Gateway release previews pin a verified digest and commit; history survive
   await call('/releases',{head},409,{token,headers:{'x-csrf-token':csrf}});
   for (const action of ['verify','rollback','rotate-api']) await call('/preview',draft({...choice,action}),409);
   const update = await preview({...choice,action:'update'});
-  github.rows = []; await call('/preview',draft({...choice,action:'update'}),409);
+  github.rows = []; await rejected({action:'update'},'RELEASE_CHECK_FAILED');
   const count = github.requests.length;
   await run(update); await call('/releases',{head},409);
   await run(await preview({action:'verify',image:image2}));

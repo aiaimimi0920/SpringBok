@@ -23,7 +23,7 @@ export function releaseFixture(state) {
     if (!request.url.startsWith(base)) return previous?.(request,context) ?? new Response(null,{status:404});
     github.requests.push(request);
     if (request.url === base+'releases?per_page=20') return Response.json(github.rows);
-    if (request.url === base+'commits/tags/V1.10.0') return new Response(github.commit);
+    if (request.url === base+'commits/refs/tags/V1.10.0') return new Response(github.commit);
     return new Response(null,{status:404});
   };
   return github;

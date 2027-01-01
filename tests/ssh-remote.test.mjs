@@ -34,10 +34,11 @@ const source = process.env.GATEWAY_DEPLOY_DIR;
 const read = async url => new Response(readFileSync(join(source, url.split('/deploy/')[1])));
 test('Release discovery bounds public responses and rejects redirects, duplicates, unsafe tags and moved commits', async () => {
   const row = { tag_name:'V1.0.1',target_commitish:'a'.repeat(40),draft:false,prerelease:false,published_at:'2026-12-01T00:00:00Z' };
+  let resolved = row.target_commitish;
   const read = async (url, options) => {
     assert.equal(options.redirect,'manual'); assert.deepEqual(Object.keys(options.headers),['accept','user-agent']);
-    if (url.endsWith('/commits/tags/V1.0.1')) {
-      assert.equal(options.headers.accept,'application/vnd.github.sha'); return new Response('b'.repeat(40));
+    if (url === 'https://api.github.com/repos/aiaimimi0920/Gateway/commits/refs/tags/V1.0.1') {
+      assert.equal(options.headers.accept,'application/vnd.github.sha'); return new Response(resolved);
     }
     assert.equal(url,'https://api.github.com/repos/aiaimimi0920/Gateway/releases?per_page=20');
     return Response.json([row,{...row,draft:true},{...row,tag_name:'V01.0.1'},{...row,target_commitish:'main'},
@@ -45,6 +46,8 @@ test('Release discovery bounds public responses and rejects redirects, duplicate
   };
   const release = {tag:row.tag_name,commit:row.target_commitish};
   assert.deepEqual(await gatewayReleases(read),[release]);
+  await verifyRelease(release,read);
+  resolved = 'b'.repeat(40);
   await assert.rejects(verifyRelease(release,read));
   for (const response of [Response.redirect('https://example.org'),Response.json([row,row]),
     new Response(' '.repeat(524288)+'[]'),Response.json(Array(21).fill({})),new Response('[]',{status:403})]) {
@@ -159,6 +162,9 @@ release = dict(tag='V1.10.0',commit='a'*40)
 oci = {'org.opencontainers.image.version':release['tag'],'org.opencontainers.image.revision':release['commit']}
 registry = []
 cached_tag = False
+local_rows = []
+listed = []
+local_id = 'sha256:'+'3'*64
 def fake(argv, **opts):
     assert argv[0] == '/usr/bin/docker' and opts['env']['DOCKER_HOST'].startswith('unix:')
     args = argv[1:]
@@ -194,15 +200,21 @@ def fake(argv, **opts):
     elif args[:3] == ['buildx','imagetools','inspect']:
         assert args[3:] == ['--format','{{.Manifest.Digest}} {{json .Image}}',profile['repository']+':V1.10.0']
         registry.append(args[-1])
+        if failure == 'private': raise subprocess.CalledProcessError(1,argv,stderr='sensitive error')
         config = dict(os='linux',architecture=platform.split('/')[1],config=dict(Labels=oci))
         out = ('latest' if failure=='digest' else 'sha256:'+'2'*64)+' '+json.dumps(config if failure=='single' else {'linux/amd64':config})
+    elif args[:2] == ['image','ls']:
+        assert args[2:] == ['--all','--digests','--no-trunc','--filter','label=org.opencontainers.image.version='+plan['release']['tag'],
+            '--filter','label=org.opencontainers.image.revision='+plan['release']['commit'],'--format','{{.Repository}}@{{.Digest}} {{.ID}}']
+        listed.append(args)
+        out = '\n'.join(local_rows)
     elif args[:3] == ['image','inspect','--format'] and args[3].startswith('[{{json .Id}}'):
         assert '(index .Config "Labels")' in args[3]
         ref = args[-1]
         if ref.endswith(':V1.10.0'):
             if not cached_tag: raise subprocess.CalledProcessError(1,argv)
             ref = profile['repository']+'@sha256:'+'2'*64
-        out = json.dumps(['current-image','linux','amd64',cache[ref],None if failure=='missing-labels' else oci])
+        out = json.dumps([local_id if local_rows else 'current-image','linux',platform.split('/')[1],cache[ref],None if failure=='missing-labels' else oci])
     elif args[:2] == ['image','inspect']:
         assert args[2:4] == ['--format','{{.Os}}/{{.Architecture}} {{json .RepoDigests}}']
         if args[-1] not in cache: raise subprocess.CalledProcessError(1,argv)
@@ -290,7 +302,26 @@ with tempfile.TemporaryDirectory() as directory:
     pulls.clear(); pull_fail=True; run('apply','unstarted')
     assert pulls == [profile['repository']+'@'+plan['image']] and len(changes)==1
     cache[pulls[0]] = pulls.copy(); pulls.clear()
-    plan.update(image=None,release=release); cached_tag=True; run('resolve','ready'); assert len(registry)==5
+    plan.update(image=None,release=release)
+    # Pulling by digest does not create a version tag. The registry is private.
+    digest_ref = profile['repository']+'@sha256:'+'2'*64
+    candidate = digest_ref+' '+local_id
+    foreign = 'ghcr.io/other/repo@sha256:'+'2'*64+' '+local_id
+    failure='private'; local_rows=[foreign,candidate,candidate]
+    run('resolve','ready'); assert len(registry)==5 and not pulls and len(changes)==1
+    local_rows=[candidate+'0']; run('resolve','unstarted')
+    local_rows=[digest_ref+' sha256:'+'0'*64]; run('resolve','unstarted')
+    local_rows=[candidate]; platform='linux/arm64'; assert run('resolve','unstarted')['code']=='ARCH_MISMATCH'; platform='linux/amd64'
+    plan['release']=dict(release,commit='b'*40); assert run('resolve','unstarted')['code']=='IMAGE_CHECK_FAILED'; plan['release']=release
+    for refs in ([target],[digest_ref,target]):
+        cache[digest_ref]=refs; assert run('resolve','unstarted')['code']=='IMAGE_CHECK_FAILED'
+    cache[digest_ref]=[digest_ref]
+    assert len(registry)==5
+    for local_rows in ([foreign],[candidate,target+' '+local_id]):
+        assert run('resolve','unstarted')['code']=='REGISTRY_INSPECT_FAILED'
+    assert len(registry)==7 and not pulls and len(changes)==1
+    local_rows=[]; failure=None; cached_tag=True; scans=len(listed)
+    run('resolve','ready'); assert len(registry)==7 and len(listed)==scans
     plan.update(image='sha256:'+'2'*64,release=dict(release,commit='b'*40)); run('apply','unstarted')
     assert not pulls and len(changes)==1 and not (root/(plan['taskId']+'.started')).exists()
     plan['release']=release

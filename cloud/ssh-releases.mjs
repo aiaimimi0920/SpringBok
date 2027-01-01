@@ -48,5 +48,6 @@ export async function verifyRelease(release, read = fetch) {
   checkRelease(release);
   const { tag, commit } = release;
   need((await gatewayReleases(read)).some(r => r.tag === tag && r.commit === commit));
-  need(await github(read, `commits/tags/${tag}`, 64, 'application/vnd.github.sha') === commit);
+  // Resolve the full tag ref to the commit, not an annotated tag object's SHA or a same-named branch.
+  need(await github(read, `commits/refs/tags/${tag}`, 64, 'application/vnd.github.sha') === commit);
 }

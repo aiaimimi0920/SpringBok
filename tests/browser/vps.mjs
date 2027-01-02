@@ -140,7 +140,7 @@ try {
   assert.ok(await version.locator('option[value="V1.2.0"]').evaluate(option => option.disabled));
   await version.selectOption('V1.10.0'); assert.ok(await ssh.getByLabel('镜像摘要 SHA256').isHidden());
   assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-  github.commit = 'd'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText(/版本预览失败/).waitFor();
+  github.commit = 'd'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText('SSH 预检失败 · RELEASE_CHECK_FAILED',{exact:true}).waitFor();
   assert.equal(await ssh.getByText('确认 SSH 部署').count(),0);
   github.commit = 'b'.repeat(40); await press('预览 SSH 部署'); await ssh.getByText(`Gateway V1.10.0 · ${github.commit}`).waitFor();
   const pinned = 'sha256:'+'5'.repeat(64);

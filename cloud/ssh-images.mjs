@@ -44,7 +44,7 @@ def verify_image(target, platform, release, expected_id=None):
     code = 'IMAGE_CHECK_FAILED'
     image_id, system, arch, refs, labels = image_metadata(target)
     check_platform(system+'/'+arch, platform)
-    need(isinstance(refs,list) and target in refs and release_labels(labels) == release)
+    need(isinstance(refs,list) and image_matches(target, refs) and release_labels(labels) == release)
     if expected_id is not None:
         prefix = target.split('@')[0]+'@'
         need(image_id == expected_id and {r for r in refs if r.startswith(prefix)} == {target})

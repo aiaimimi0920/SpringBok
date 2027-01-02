@@ -8,6 +8,7 @@ import { boundProfile, readManifest, verifyManifest } from './ssh-manifest.mjs';
 import { executeSsh } from './ssh-client.mjs';
 import { scheduleSsh } from './ssh-wakeup.mjs';
 import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
+import { deploymentIndex, deploymentState, matchesTarget } from './ssh-deployment-index.mjs';
 
 const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
@@ -16,6 +17,7 @@ const beforeWrite = ['SSH_CONNECT_FAILED','HOST_CHECK_FAILED','INVENTORY_FAILED'
   'PORT_BIND_FAILED','IMAGE_CHECK_FAILED','IMAGE_PULL_FAILED','ARCH_MISMATCH','API_PROBE_FAILED'];
 const afterWrite = ['SETUP_FAILED','COMPOSE_EXIT','COMPOSE_UNCONFIRMED','POSTCHECK_FAILED','API_PROBE_FAILED',
   'CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT','INVENTORY_FAILED','RECEIPT_WRITE_FAILED'];
+const allowedCodes = [...beforeWrite,...afterWrite,'PREPARATION_FAILED','SSH_UNCONFIRMED'];
 const abortable = (plan, code) => ['install','update','rollback'].includes(plan.action) && ['COMPOSE_EXIT','POSTCHECK_FAILED'].includes(code);
 function rejection(result, resolving = false) {
   exact(result, ['status','code']);
@@ -36,11 +38,16 @@ function select(sql, env, draft, preview = false, manifest) {
   const versioned = Object.hasOwn(draft, 'release');
   const publicOrigin = publicOriginAction(draft.action);
   const body = bodyAction(draft.action);
-  exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : []),
+  const pinned = Object.hasOwn(draft,'artifact');
+  exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : []), ...(pinned ? ['artifact'] : []),
     ...(publicOrigin ? ['publicBaseUrl'] : []), ...(body ? ['responsesMiB'] : [])]);
   if (body) need(draft.app === 'gateway-standalone' && [50,128].includes(draft.responsesMiB));
   if (publicOrigin) need(draft.app === 'gateway-standalone' && validPublicOrigin(draft.publicBaseUrl));
   const { connection, project, action, image, port, app, taskId } = draft;
+  if (pinned) {
+    need(!versioned && !manifest && ['install','update'].includes(action));
+    checkRelease(draft.artifact);
+  }
   if (versioned) {
     need(app === 'gateway-standalone' && ['install','update'].includes(action));
     checkRelease(draft.release);
@@ -66,12 +73,14 @@ function select(sql, env, draft, preview = false, manifest) {
   }
   return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
     ...(manifest ? { manifest } : {}),
+    ...(pinned ? { artifact:draft.artifact } : {}),
     ...(versioned ? { release: draft.release } : {}), ...(publicOrigin ? { publicBaseUrl: draft.publicBaseUrl } : {}),
     ...(body ? { responsesMiB: draft.responsesMiB } : {}),
     instance: prior?.instance ?? taskId, previous: prior?.image ?? null, head: prior?.taskId ?? null, latest: last?.id ?? null };
 }
 const draftOf = p => ({ connection: p.connection, project: p.project, action: p.action,
   image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId, ...(p.release ? { release:p.release } : {}),
+  ...(p.artifact ? { artifact:p.artifact } : {}),
   ...(publicOriginAction(p.action) ? { publicBaseUrl:p.publicBaseUrl } : {}),
   ...(bodyAction(p.action) ? { responsesMiB:p.responsesMiB } : {}) });
 function validateSecrets(plan, credentials) {
@@ -98,6 +107,41 @@ function receipt(plan, value) {
 
 export async function sshAction(vault, owner, op, input, execute = executeSsh) {
   const sql = initialize(vault, owner);
+  if (op === 'deployment-index') return deploymentIndex(sql,vault.env,input.targets,allowedCodes);
+  if (op === 'deployment-state') {
+    const state = deploymentState(sql,input,allowedCodes);
+    if (!input.reconcile || !['unknown','running','executing'].includes(state.status)) return state;
+    need(['install','update','rollback','verify'].includes(state.action));
+    if (state.status !== 'unknown' && Date.now() - state.created <= 900000) return state;
+    await sshAction(vault,owner,'reconcile',{ taskId:state.taskId },execute);
+    return deploymentState(sql,input,allowedCodes);
+  }
+  if (op === 'deployment-version') {
+    const { target, releases } = input;
+    const { instanceId, previousTaskId, ...binding } = target;
+    const host = hostRow(sql,target.connection);
+    need(host.meta.status === 'ready');
+    if (releases) {
+      need(target.app === 'gateway-standalone');
+      if (instanceId === null && previousTaskId === null) {
+        need(!sql.exec("SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' LIMIT 1",slot(target)).toArray().length);
+        return { releases:await gatewayReleases(), current:null };
+      }
+    }
+    need(isUuid(instanceId) && isUuid(previousTaskId));
+    const prior = JSON.parse(row(sql,previousTaskId).plan);
+    need(matchesTarget(target,prior) && instanceId === prior.instance);
+    const draft = { ...binding, action:'verify', image:prior.image, taskId:crypto.randomUUID() };
+    const plan = select(sql,vault.env,draft);
+    need(plan.head === previousTaskId);
+    if (releases) return sshAction(vault,owner,'releases',{ head:previousTaskId },execute);
+    const result = await execute(host.meta,await unlock(vault,owner,host),{ mode:'version',plan });
+    need(result.status === 'ready' && same(select(sql,vault.env,draft),plan));
+    const { status, ...labels } = result;
+    if (Object.keys(labels).length) checkRelease(labels);
+    return { instanceId, previousTaskId, image:plan.image, version:labels.tag ?? null,
+      sourceCommit:labels.commit ?? null, health:'healthy' };
+  }
   if (op === 'list') {
     const tasks = sql.exec(`SELECT plan,status,created,code,resolved FROM ssh_tasks t LEFT JOIN ssh_failures f ON f.task=t.id
       WHERE status='unknown' OR t.rowid IN (SELECT rowid FROM ssh_tasks ORDER BY rowid DESC LIMIT 100) ORDER BY t.rowid DESC`).toArray();
@@ -115,7 +159,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     return { hosts: hosts(sql), profiles: profiles(vault.env), instances,
       tasks: tasks.map(({ plan: raw, status, created, code, resolved }) => {
         const plan = JSON.parse(raw);
-        need(code === null || [...beforeWrite,...afterWrite,'PREPARATION_FAILED','SSH_UNCONFIRMED'].includes(code));
+        need(code === null || allowedCodes.includes(code));
         return { plan, status, created, ...(code ? { code } : {}), ...(resolved ? { resolved } : {}),
           ...(status === 'unknown' && abortable(plan, code) ? { canAbort: true } : {}) };
       }) };
@@ -138,7 +182,10 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const current = releases.find(r => r.tag === result.tag && r.commit === result.commit)?.tag ?? null;
     return { releases, current };
   }
-  if (op === 'preview') {
+  if (op === 'preview' || op === 'deployment-preview') {
+    const ref = op === 'deployment-preview' ? input : null;
+    if (ref) input = ref.draft;
+    else need(!Object.hasOwn(input,'artifact'));
     let manifest;
     if (Object.hasOwn(input,'commit')) {
       const { commit,...draft } = input;
@@ -148,6 +195,11 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       input = { ...draft, image:manifest.image };
     }
     const plan = select(sql, vault.env, input, true, manifest);
+    if (ref) {
+      need(plan.head === ref.previousTaskId && (plan.head ? plan.instance : null) === ref.instanceId);
+      // The confirmation includes the last attempt even when no install succeeded.
+      if (plan.latest) need(matchesTarget(input,JSON.parse(row(sql,plan.latest).plan)));
+    }
     if (plan.release) {
       try { await verifyRelease(plan.release); }
       catch { return { errorCode: 'RELEASE_CHECK_FAILED' }; }

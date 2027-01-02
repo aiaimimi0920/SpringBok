@@ -171,6 +171,15 @@ def gateway_data_volume(cid):
     need(not any(m['Destination'].startswith('/data/') for m in data['Mounts']))
     return mounts[0]['Name']
 
+def gateway_config(cid):
+    # Compare locally. No environment values or paths are sent back to the caller.
+    data = json.loads(docker('inspect','--type','container',cid))[0]
+    runtime = dict(entry.split('=',1) for entry in data['Config']['Env'])
+    keys = set(api_config()[1]) | {k for k in runtime if k.startswith(('GATEWAY_', 'AI_GATEWAY_'))}
+    settings = {k:runtime.get(k) for k in sorted(keys)}
+    return dict(volume=gateway_data_volume(cid), envHash=file_hash(root/'.env'),
+        runtimeHash=hashlib.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest())
+
 def check_public_origin(cid, origin):
     need(docker('exec','-i',cid,'node','-e',${JSON.stringify(publicOriginProbe)},payload=origin,timeout=15) == 'verified')
 
@@ -199,6 +208,7 @@ def run():
     storage = action == 'persist-objects'
     public_origin = action == 'set-public-base-url'
     limits = action == 'set-request-body-limits'
+    preserve = app == 'gateway' and action in ('update','rollback')
     if limits:
         requested = body_profile(plan['responsesMiB'])
         need(request.get('credentials') is None)
@@ -225,6 +235,8 @@ def run():
             proof = read(receipt)
             images[app] = profile['repository']+'@'+plan['image']
             need(proof['ids'] == inventory() and proof['plan'] == plan)
+            if preserve and 'gatewayConfig' in proof:
+                need(proof['gatewayConfig'] == gateway_config(proof['ids'][app]))
             if api:
                 need(proof['envHash'] == file_hash(root/'.env'))
                 check_api(proof['ids'][app], api_config()[0])
@@ -242,6 +254,8 @@ def run():
             return proof['result']
         old = read(root/(plan['head']+'.done'))['ids']
         need(old == inventory())
+        if preserve:
+            baseline = gateway_config(old[app])
     if mode == 'abort':
         need(action in ('install','update','rollback') and not os.path.lexists(receipt))
         if action != 'install':
@@ -251,9 +265,9 @@ def run():
                 head['plan']['image'] == plan['previous'] and head['ids'] == inventory())
         return dict(status='baseline',taskId=task,instance=instance,image=plan['previous'],head=plan.get('head'))
     if mode == 'version':
-        need(profile['id'] == 'gateway-standalone' and action == 'verify')
+        need(action == 'verify')
         image_id, _, _, refs, labels = image_metadata(images[app])
-        need(images[app] in refs and image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
+        need(image_matches(images[app],refs) and image_id == docker('inspect','--type','container','--format','{{.Image}}',old[app]))
         info = release_labels(labels or {})
         if not re.fullmatch(r'V[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}',info['tag'] or '') or not re.fullmatch('[0-9a-f]{40}',info['commit'] or ''):
             return {'status':'ready'}
@@ -326,12 +340,16 @@ def run():
         if 'release' in plan:
             need(profile['id'] == 'gateway-standalone' and action in ('install','update'))
             verify_image(targets[0],platform,plan['release'])
+        if 'artifact' in plan:
+            need(action in ('install','update'))
+            verify_image(targets[0],platform,plan['artifact'])
         if action == 'install':
             code = 'INVENTORY_FAILED'
             empty()
         else:
             match()
             need(inventory() == old)
+            if preserve: need(gateway_config(old[app]) == baseline)
     started = True
     code = 'SETUP_FAILED'
     if action == 'install':
@@ -370,6 +388,11 @@ def run():
     need(all(ids[s] == cid for s,cid in old.items() if s != app or action in ('verify','verify-api','restart')))
     result = {'status':'healthy', 'taskId':task, 'instance':instance, 'image':plan['image']}
     proof = dict(plan=plan, ids=ids, result=result)
+    if preserve:
+        match()
+        code = 'POSTCHECK_FAILED'
+        need(gateway_config(ids[app]) == baseline)
+        proof['gatewayConfig'] = baseline
     if api:
         if rotate:
             need(ids[app] != old[app])

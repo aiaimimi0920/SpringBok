@@ -11,9 +11,16 @@ export function checkRelease(release) {
   need(valid(release.tag, release.commit));
 }
 
-async function github(read, path, limit, accept = 'application/vnd.github+json') {
+// Only these fixed GitHub API reads may use the control plane credential. Never
+// forward caller headers, follow a redirect or pass the token into an SSH plan.
+async function github(read, token, path, limit, accept = 'application/vnd.github+json') {
+  const headers = { accept, 'user-agent': 'SpringBok-Gateway-Releases' };
+  if (token !== undefined) {
+    need(typeof token === 'string' && /^[!-~]+$/.test(token));
+    headers.authorization = `Bearer ${token}`;
+  }
   const response = await read(`https://api.github.com/repos/${gateway.source}/${path}`, {
-    headers: { accept, 'user-agent': 'SpringBok-Gateway-Releases' },
+    headers,
     redirect: 'manual', signal: AbortSignal.timeout(8000),
   });
   need(response.status === 200 && response.body);
@@ -27,8 +34,8 @@ async function github(read, path, limit, accept = 'application/vnd.github+json')
 }
 
 // Gateway publishes releases against full commit IDs. Never treat an asset hash as an OCI digest.
-export async function gatewayReleases(read = fetch) {
-  const rows = JSON.parse(await github(read, 'releases?per_page=20', 524288));
+export async function gatewayReleases(read = fetch, token) {
+  const rows = JSON.parse(await github(read, token, 'releases?per_page=20', 524288));
   need(Array.isArray(rows) && rows.length <= 20);
   const releases = [];
   for (const row of rows) {
@@ -44,10 +51,10 @@ export async function gatewayReleases(read = fetch) {
   });
 }
 
-export async function verifyRelease(release, read = fetch) {
+export async function verifyRelease(release, read = fetch, token) {
   checkRelease(release);
   const { tag, commit } = release;
-  need((await gatewayReleases(read)).some(r => r.tag === tag && r.commit === commit));
+  need((await gatewayReleases(read, token)).some(r => r.tag === tag && r.commit === commit));
   // Resolve the full tag ref to the commit, not an annotated tag object's SHA or a same-named branch.
-  need(await github(read, `commits/refs/tags/${tag}`, 64, 'application/vnd.github.sha') === commit);
+  need(await github(read, token, `commits/refs/tags/${tag}`, 64, 'application/vnd.github.sha') === commit);
 }

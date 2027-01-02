@@ -54,6 +54,21 @@ test('Release discovery bounds public responses and rejects redirects, duplicate
     await assert.rejects(gatewayReleases(async () => response));
   }
 });
+test('Gateway authenticated release checks reject redirects, bad credentials and retargeted tags without fallback', async () => {
+  const token = 'server-only', release = {tag:'V1.0.1',commit:'a'.repeat(40)};
+  const row = {tag_name:release.tag,target_commitish:release.commit,draft:false,prerelease:false,published_at:'2026-12-01T00:00:00Z'};
+  for (const failure of [Response.redirect('https://example.org'),new Response(null,{status:401}),new Response('b'.repeat(40))]) {
+    const urls = [];
+    const read = async (url,{headers,redirect}) => {
+      urls.push(url);
+      assert.equal(redirect,'manual'); assert.equal(headers.authorization,'Bearer '+token);
+      return urls.length===1 ? Response.json([row]) : failure;
+    };
+    await assert.rejects(verifyRelease(release,read,token));
+    assert.deepEqual(urls,['https://api.github.com/repos/aiaimimi0920/Gateway/releases?per_page=20',
+      'https://api.github.com/repos/aiaimimi0920/Gateway/commits/refs/tags/V1.0.1']);
+  }
+});
 test('Gateway bootstrap uses workerd manual redirects and rejects a redirect before reading the body', async () => {
   const redirects = []; let bodyRead = false;
   await assert.rejects(checkedFiles(gateway, async (url, options) => {

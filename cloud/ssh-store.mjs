@@ -125,7 +125,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       need(target.app === 'gateway-standalone');
       if (instanceId === null && previousTaskId === null) {
         need(!sql.exec("SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' LIMIT 1",slot(target)).toArray().length);
-        return { releases:await gatewayReleases(), current:null };
+        return sshAction(vault,owner,'releases',{ head:null },execute);
       }
     }
     need(isUuid(instanceId) && isUuid(previousTaskId));
@@ -167,14 +167,15 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
   if (['generate','add','disable','verify','rotate'].includes(op)) return changeHost(vault, owner, sql, op, input, execute);
   if (op === 'releases') {
     exact(input, ['head']);
-    if (input.head === null) return { releases: await gatewayReleases(), current: null };
+    const list = () => gatewayReleases(fetch, vault.env.SBA_GITHUB_TOKEN);
+    if (input.head === null) return { releases: await list(), current: null };
     need(isUuid(input.head));
     const prior = JSON.parse(row(sql, input.head).plan);
     const draft = { connection:prior.connection, project:prior.project, port:prior.port, image:prior.image,
       app:'gateway-standalone', action:'verify', taskId:crypto.randomUUID() };
     const plan = select(sql, vault.env, draft);
     need(plan.head === input.head);
-    const releases = await gatewayReleases();
+    const releases = await list();
     need(same(select(sql, vault.env, draft), plan));
     const host = hostRow(sql, plan.connection);
     const result = await execute(host.meta, await unlock(vault, owner, host), { mode:'version', plan });
@@ -201,7 +202,7 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       if (plan.latest) need(matchesTarget(input,JSON.parse(row(sql,plan.latest).plan)));
     }
     if (plan.release) {
-      try { await verifyRelease(plan.release); }
+      try { await verifyRelease(plan.release, fetch, vault.env.SBA_GITHUB_TOKEN); }
       catch { return { errorCode: 'RELEASE_CHECK_FAILED' }; }
       need(same(select(sql, vault.env, input, true), plan));
     }

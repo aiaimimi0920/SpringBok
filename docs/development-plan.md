@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+**VPS-18 · Codex（本地隔离验证通过）** [受管 Nginx](../ai-docs/vps.md) 支持按实例绑定、部署 key 现场差异、仅片段或联合更新、恢复和只读核对。workerd 定向 54 项、Linux 合同和安全 495 过 14 跳过、文档 6 项、示例及构建通过。[隔离 KVM 证据](ssh-nginx-test.md)含真实 SSH、Compose、Nginx、两类恢复和跨 reload 流式连接。后端为协议探针。下一步核对 PR/main，另在有权限的隔离 VPS 验真实 Gateway、IAP、持久化与限流容量。未发布控制面或修改生产。
+
 **VPS-17 · Codex（本地定向通过）**：[Gateway SSH 发布列表和标签预览](../ai-docs/vps.md)共用控制面 GitHub 认证，保留无凭据环境的匿名读取、完整标签提交与镜像校验。生产旧版复现列表和预览 409。workerd VPS、部署 Key、管理 Key 和管理站 55/55，发布解析和重定向拒绝、文档 6/6、示例及构建通过。下一步核对 PR/main 检查、控制面发布及真实 Key 预览。不提交 Gateway 任务，不改 VPS 配置。
 
 **VPS-16 · Codex（本地完成，待 PR 和线上验证）**：[普通部署 key](../ai-docs/api.md) 按 owner 和精确目标授权 SSH Compose，复用 SSH 账本、短票、现场回执及恢复锁。Linux 云 378/378，根合同与安全 493 过、14 跳过，新增跨端口隔离后部署 key 定向 6/6。管理站与 VPS 浏览器、SSH 指纹回环、文档 6/6、示例及构建通过。[隔离实测](ssh-compose-test.md) 在本地 Linux、OpenSSH、Docker Compose 完成 HTTP 服务首装、错误镜像拒绝、同实例升级、独验和回滚，独立 Nginx 副本配置未变，HTTP/SSE/WS 冒烟通过。未验证真实 IAP、生产 Nginx、限流容量或真实 Gateway 升级。固定的 Gateway 模板到 012，当前上游已增加 013，跨仓最新模板比对不通过，保留原实例绑定。下一步核对精确 PR/main CI，另审迁移及线上授权与验收。未发布或修改生产配置。

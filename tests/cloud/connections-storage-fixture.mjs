@@ -59,14 +59,17 @@ export class ConnectionVault extends Vault {
     if (!!host.iap !== !!key.serviceAccount || key.serviceAccount?.private_key_id === 'b'.repeat(40)) throw new Error('identity');
     if (!key.privateKey || key.passphrase === 'bad' || plan?.project === 'sb-conflict') throw new Error('refused');
     if (mode === 'inspect' && plan.project === 'sb-drift') return { status:'unstarted',code:'ENV_CHECKSUM_DRIFT' };
-    if (['probe','inspect'].includes(mode)) return { status:'ready' };
+    const snapshot = version => ({version,contentEncoding:version === 2,hash:'sha256:'+String(version).repeat(64)});
+    if (mode === 'nginx') return {status:'ready',current:snapshot(1),commit:'a'.repeat(40)};
+    const diff = plan?.nginx ? { nginx:{before:snapshot(1),after:snapshot(plan.nginx.desired.version)} } : {};
+    if (['probe','inspect'].includes(mode)) return { status:'ready',...diff };
     if (mode === 'abort') return { status:'baseline', taskId:plan.taskId, instance:plan.instance,
       head:plan.head, image:plan.project === 'sb-wrong' ? plan.image : plan.previous };
     if (mode === 'version') return { status:'ready', tag:'V1.2.0', commit:'a'.repeat(40) };
     if (mode === 'resolve') {
       if (plan.image !== null || !plan.release) throw new Error('ambiguous');
       if (plan.project === 'sb-private') return { status:'unstarted',code:'REGISTRY_INSPECT_FAILED' };
-      return { status:'ready', image:plan.project === 'sb-malformed' ? 'latest' : 'sha256:'+'5'.repeat(64) };
+      return { status:'ready', ...diff, image:plan.project === 'sb-malformed' ? 'latest' : 'sha256:'+'5'.repeat(64) };
     }
     if (mode === 'collect') {
       if (credentials !== undefined || files !== undefined) throw new Error('replayed inputs');
@@ -90,6 +93,11 @@ export class ConnectionVault extends Vault {
       }
     }
     const result = { status:'healthy', taskId:plan.taskId, instance:plan.instance, image:plan.image };
+    if (plan.nginx) {
+      result.nginxHash = plan.nginx.after.hash;
+      if (plan.project === 'sb-restore') Object.assign(result,{status:'restored',image:plan.previous,nginxHash:plan.nginx.before.hash});
+      if (plan.project === 'sb-bad-proof') result.nginxHash = plan.nginx.before.hash;
+    }
     if (plan.action === 'verify-api') result.apiAuth = 'verified';
     if (plan.action === 'set-request-body-limits') result.responsesMiB =
       plan.project === 'sb-limits-unknown' && mode === 'apply' ? 50 : plan.responsesMiB;

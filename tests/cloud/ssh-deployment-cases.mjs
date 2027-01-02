@@ -4,6 +4,7 @@ import { connectionsFixture } from './connections-fixture.mjs';
 import { releaseFixture, sourceApp, manifestFixture } from './ssh-release-fixture.mjs';
 import { flags, provision, ref, ticket } from './ssh-key-client.mjs';
 import { accountFixture, iap } from '../iap-fixture.mjs';
+import { parseManifest } from '../../cloud/ssh-manifest.mjs';
 
 const endpoint = { name:'Private host',host:'ssh.example.invalid',port:22,username:'deploy',fingerprint:'SHA256:'+'B'.repeat(43) };
 const credentials = { management:crypto.randomUUID(),apiKey:crypto.randomUUID() };
@@ -178,4 +179,103 @@ test('deployment SSH binds approved public manifest bytes and commit without acc
   await call('plan',{...draft,commit:'main'},409); await call('plan',{...draft,compose:'unsafe'},409);
   const planned = await call('plan',draft); assert.equal(planned.plan.image,manifest.value.image);
   assert.equal((await run(planned)).sourceCommit,manifest.commit);
+});
+
+const config = {version:2,contentEncoding:true,expectedHash:image,commit:artifact.commit};
+async function managed(t,project) {
+  const x = await setup(t,project);
+  const {start,call,target,run,admin} = x;
+  assert.ok((await start()).capabilities.sshNginx.includes('nginx'));
+  const install = await call('plan',{...target,...initial});
+  await run(install,credentials);
+  const base = {...target,...head(install)};
+  const binding = {...head(install),revision:null,site:'gateway',versions:[1,2],baseline:next};
+  await call('nginx',base,409);
+  await call('nginx-binding',binding,403);
+  await admin('/nginx-binding',{...binding,site:'../other'},409);
+  const registered = (await admin('/nginx-binding',binding)).binding;
+  await admin('/nginx-binding',binding,409);
+  const draft = {...base,action:'nginx',image,nginx:config};
+  return {...x,base,draft,binding:{...binding,revision:registered.revision}};
+}
+
+test('managed Nginx enforces admin enrollment, precise scope, fixed templates and revocable plans',async t => {
+  const {call,admin,start,target,base,draft,binding,run,vault} = await managed(t);
+  assert.equal((await call('services')).services[0].nginx,true);
+  const current = await call('nginx',base);
+  assert.equal(current.current.hash,image);
+  await call('nginx',{...base,port:4201},409);
+  await call('nginx',{...base,instanceId:crypto.randomUUID()},409);
+  await call('nginx',{...base,path:'/etc/nginx'},409);
+  for (const bad of [{version:3},{contentEncoding:false},{commit:'main'},{expectedHash:next},
+    {site:'private'},{directive:'include x;'},{path:'../private'},{contentEncoding:'true'}]) {
+    await call('plan',{...draft,nginx:{...config,...bad}},409);
+  }
+  await call('plan',{...draft,action:'rollback'},409);
+  await call('plan',{...draft,action:'update',image:next,artifact,nginx:{...config,commit:'2'.repeat(40)}},409);
+  const first = await call('plan',draft);
+  assert.deepEqual(first.plan.nginx.before,current.current);
+  assert.equal(first.plan.nginx.after.contentEncoding,true);
+  await call('submit',{...ticket(first),expiresAt:1},409);
+  await call('submit',{...ticket(first),plan:{...first.plan,nginx:{...first.plan.nginx,desired:{...config,version:1}}}},409);
+  const changed = await admin('/nginx-binding',{...binding,versions:[1]});
+  await call('submit',ticket(first),409); await call('plan',draft,409);
+  await admin('/nginx-binding',{...binding,revision:changed.binding.revision});
+  const a = await call('plan',draft), b = await call('plan',draft);
+  await start([{...target,project:'sb-other'}]); await call('nginx',base,409); await call('submit',ticket(a),409);
+  await start(); await call('submit',ticket(a)); await call('submit',ticket(b),409);
+  const state = await run(a); assert.equal(state.nginx.effectiveHash,a.plan.nginx.after.hash);
+  assert.equal(await (await vault()).dispatchCount(),2);
+  await call('submit',ticket(b),409); await call('nginx',base,409);
+  const verify = await call('verify',{...draft,...head(a),action:'verify',nginx:{...config,version:1,contentEncoding:false}});
+  assert.equal((await run(verify)).status,'healthy');
+});
+
+test('joint update checks release and binding, records confirmed recovery without advancing the head',async t => {
+  const {call,run,base,state,draft} = await managed(t,'sb-restore');
+  releaseFixture(state);
+  const release = (await call('releases',base)).releases[0];
+  const update = await call('plan',{...draft,action:'update',image:null,release,nginx:{...config,commit:release.commit}});
+  assert.equal(update.plan.image,next);
+  const result = await run(update);
+  assert.equal(result.status,'restored'); assert.equal(result.nginx.effectiveHash,image);
+  assert.equal((await call('services')).services[0].previousTaskId,base.previousTaskId);
+  assert.equal((await call('reconcile',ref(update))).status,'restored');
+});
+
+test('wrong effective Nginx hash leaves the task unknown and prevents replay',async t => {
+  const {call,run,draft,vault} = await managed(t,'sb-bad-proof');
+  const plan = await call('plan',draft);
+  assert.equal((await run(plan)).status,'unknown');
+  await call('plan',draft,409); await call('reconcile',ref(plan),409);
+  assert.equal(await (await vault()).dispatchCount(),2);
+});
+
+test('schema 2 pins the reviewed Nginx settings and rejects extra directives and invalid versions',() => {
+  const m = {schemaVersion:2,id:sourceApp.id,repository:sourceApp.repository,containerPort:8080,image,
+    imageCommit:artifact.commit,nginx:{version:2,contentEncoding:true}};
+  assert.throws(()=>parseManifest(JSON.stringify({...m,imageCommit:'main'}),sourceApp));
+  assert.deepEqual(parseManifest(JSON.stringify(m),sourceApp),m);
+  for (const nginx of [{...m.nginx,path:'other'},{version:1,contentEncoding:true},null,undefined]) {
+    assert.throws(()=>parseManifest(JSON.stringify({...m,nginx}),sourceApp));
+  }
+});
+
+test('manifest update binds declaration bytes separately from the OCI revision',async t => {
+  const {start,call,admin,run,target,state} = await setup(t);
+  const app = {...target,app:sourceApp.id}; await start([app]);
+  const m = manifestFixture(state);
+  const draft = {...app,action:'install',instanceId:null,previousTaskId:null,commit:m.commit,image:null};
+  const install = await call('plan',draft); await run(install);
+  await admin('/nginx-binding',{...head(install),revision:null,site:'edge',versions:[1,2],baseline:next});
+  Object.assign(m.value,{schemaVersion:2,image:next,imageCommit:artifact.commit,nginx:{version:2,contentEncoding:true}});
+  const change = {...draft,...head(install),action:'update'};
+  await call('plan',change,409);
+  await call('plan',{...change,nginx:{...config,commit:m.commit}},409);
+  const p = await call('plan',{...change,nginx:config});
+  assert.equal(p.plan.manifest.commit,m.commit);
+  assert.equal(p.plan.manifest.imageCommit,artifact.commit);
+  m.text = JSON.stringify(m.value)+' ';
+  assert.equal((await run(p)).status,'rejected');
+  assert.equal((await run(await call('plan',{...change,nginx:config}))).sourceCommit,artifact.commit);
 });

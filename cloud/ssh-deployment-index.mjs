@@ -3,6 +3,7 @@ import { profiles } from './ssh-profiles.mjs';
 import { isUuid } from './catalog-contract.mjs';
 import { checkVps as need, digest } from './vps-contract.mjs';
 import { checkRelease } from './ssh-releases.mjs';
+import { registration } from './ssh-nginx.mjs';
 
 const slot = t => `${t.connection}/${t.project}`;
 export const matchesTarget = (target, plan) => target.connection === plan.connection && target.project === plan.project &&
@@ -19,7 +20,7 @@ function version(sql, plan) {
   const source = plan.release || plan.artifact || plan.manifest ? plan : row && JSON.parse(row.plan);
   const release = source?.release ?? source?.artifact;
   if (release) checkRelease(release);
-  const sourceCommit = release?.commit ?? source?.manifest?.commit ?? null;
+  const sourceCommit = release?.commit ?? source?.manifest?.imageCommit ?? source?.manifest?.commit ?? null;
   need(sourceCommit === null || (typeof sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(sourceCommit)));
   return { image, version:release?.tag ?? null, sourceCommit };
 }
@@ -29,6 +30,8 @@ function summary(sql, row, plan, allowedCodes) {
     (plan.head === null || isUuid(plan.head)) && (row.code === null || allowedCodes.includes(row.code)));
   return { taskId:row.id, instanceId:plan.instance, previousTaskId:plan.head, action:plan.action,
     status:row.status, health:row.status === 'healthy' ? 'healthy' : 'unknown', created:row.created,
+    ...(plan.nginx ? {nginx:{ ...plan.nginx.desired,hash:plan.nginx.after.hash,
+      effectiveHash:row.status === 'healthy' ? plan.nginx.after.hash : row.status === 'restored' ? plan.nginx.before.hash : null }} : {}),
     ...version(sql,plan), ...(row.code && !row.resolved && row.status !== 'healthy' ? { code:row.code } : {}) };
 }
 const selectTask = `SELECT t.id,t.slot,t.plan,t.status,t.created,f.code,f.resolved FROM ssh_tasks t
@@ -60,6 +63,7 @@ export function deploymentIndex(sql, env, targets, allowedCodes) {
     need(images.every(digest));
     const latestTask = last && matchesTarget(target,last) ? summary(sql,latest,last,allowedCodes) : null;
     services.push({ ...target, repository:profile?.repository ?? null,
+      ...(current && registration(sql,current.instance) ? {nginx:true} : {}),
       source:profile?.source ?? null, instanceId:current?.instance ?? null, previousTaskId:current?.taskId ?? null,
       current:current ? summary(sql,head,current,allowedCodes) : null, images, latest:latestTask,
       status:latestTask?.status ?? null, health:latestTask?.health ?? 'unknown' });

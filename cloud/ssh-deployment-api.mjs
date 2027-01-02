@@ -5,14 +5,16 @@ import { exact } from './protocol.mjs';
 import { sshEnabled } from './ssh-api.mjs';
 import { checkVps as need, digest } from './vps-contract.mjs';
 import { checkRelease } from './ssh-releases.mjs';
+import { declaration } from './ssh-nginx.mjs';
 
 const targetKeys = ['connection','project','app','port'];
 const parentKeys = ['instanceId','previousTaskId'];
 const operations = ['versions','releases','plan','verify','submit','state','reconcile'];
-export const sshCapabilities = env => ({ sshCompose: sshEnabled(env) ? ['services', ...operations] : [] });
+export const sshCapabilities = env => ({ sshCompose: sshEnabled(env) ? ['services', ...operations] : [],
+  sshNginx: sshEnabled(env) ? ['nginx','plan','verify','submit','state','reconcile'] : [] });
 export function sshDeploymentRoute(method, route) {
   if (method === 'GET' && route === '/ssh/services') return 'services';
-  if (method === 'POST') return operations.find(op => route === '/ssh/' + op);
+  if (method === 'POST') return [...operations,'nginx'].find(op => route === '/ssh/' + op);
 }
 
 export function checkSshTargets(targets) {
@@ -36,7 +38,14 @@ function draftFor(op, input) {
   const { instanceId, previousTaskId, ...draft } = input;
   const { action, image, app } = draft;
   const keys = [...targetKeys,...parentKeys,'action','image'];
-  if (op === 'verify' || action === 'rollback') {
+  if (Object.hasOwn(input,'nginx')) {
+    need(['nginx','verify','update'].includes(action));
+    declaration(input.nginx);
+    keys.push('nginx');
+  }
+  if (op === 'plan' && action === 'nginx') {
+    exact(input,keys); need(input.nginx && digest(image));
+  } else if (op === 'verify' || action === 'rollback') {
     exact(input, keys);
     need(action === (op === 'verify' ? 'verify' : 'rollback') && digest(image));
   } else {
@@ -88,9 +97,9 @@ export async function sshDeploymentRequest(env, session, op, input) {
       return reply({ ...result, instanceId:plan.instance, previousTaskId:plan.head });
     }
     authorize(targets, input);
-    if (op === 'versions' || op === 'releases') {
+    if (op === 'versions' || op === 'releases' || op === 'nginx') {
       exact(input, [...targetKeys,...parentKeys]);
-      return reply(await call('deployment-version', { target:input, releases:op === 'releases' }));
+      return reply(await call('deployment-version', { target:input, releases:op === 'releases', nginx:op === 'nginx' }));
     }
     const draft = draftFor(op,input);
     const plan = await call('deployment-preview', { draft, instanceId:input.instanceId, previousTaskId:input.previousTaskId });

@@ -9,16 +9,17 @@ import { executeSsh } from './ssh-client.mjs';
 import { scheduleSsh } from './ssh-wakeup.mjs';
 import { checkRelease, gatewayReleases, verifyRelease } from './ssh-releases.mjs';
 import { deploymentIndex, deploymentState, matchesTarget } from './ssh-deployment-index.mjs';
+import { declaration, register, registration, selectNginx, checkedCurrent, checkedDiff, checkNginxInspection } from './ssh-nginx.mjs';
 
 const slot = p => `${p.connection}/${p.project}`;
 const taskBinding = p => ({ id: p.taskId, provider: 'ssh-bootstrap', target: JSON.stringify(p) });
 const active = ['queued', 'running', 'executing'];
-const beforeWrite = ['SSH_CONNECT_FAILED','HOST_CHECK_FAILED','INVENTORY_FAILED','CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT',
+const beforeWrite = ['NGINX_CHECK_FAILED','SSH_CONNECT_FAILED','HOST_CHECK_FAILED','INVENTORY_FAILED','CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT',
   'PORT_BIND_FAILED','IMAGE_CHECK_FAILED','IMAGE_PULL_FAILED','ARCH_MISMATCH','API_PROBE_FAILED'];
-const afterWrite = ['SETUP_FAILED','COMPOSE_EXIT','COMPOSE_UNCONFIRMED','POSTCHECK_FAILED','API_PROBE_FAILED',
+const afterWrite = ['NGINX_UNCONFIRMED','SETUP_FAILED','COMPOSE_EXIT','COMPOSE_UNCONFIRMED','POSTCHECK_FAILED','API_PROBE_FAILED',
   'CONFIG_CHECK_FAILED','ENV_CHECKSUM_DRIFT','INVENTORY_FAILED','RECEIPT_WRITE_FAILED'];
-const allowedCodes = [...beforeWrite,...afterWrite,'PREPARATION_FAILED','SSH_UNCONFIRMED'];
-const abortable = (plan, code) => ['install','update','rollback'].includes(plan.action) && ['COMPOSE_EXIT','POSTCHECK_FAILED'].includes(code);
+const allowedCodes = [...beforeWrite,...afterWrite,'PREPARATION_FAILED','SSH_UNCONFIRMED','NGINX_RESTORED'];
+const abortable = (plan, code) => !plan.nginx && ['install','update','rollback'].includes(plan.action) && ['COMPOSE_EXIT','POSTCHECK_FAILED'].includes(code);
 function rejection(result, resolving = false) {
   exact(result, ['status','code']);
   need(result.status === 'unstarted' && (beforeWrite.includes(result.code) ||
@@ -34,13 +35,15 @@ export function validPublicOrigin(value) {
 }
 const row = (sql, id) => sql.exec('SELECT * FROM ssh_tasks WHERE id=?', id).toArray()[0];
 const busy = sql => sql.exec("SELECT * FROM ssh_tasks WHERE status IN ('queued','running','executing') LIMIT 1").toArray()[0];
-function select(sql, env, draft, preview = false, manifest) {
+function select(sql, env, draft, preview = false, manifest, diff) {
+  const managed = Object.hasOwn(draft,'nginx');
+  if (draft.action === 'nginx' || manifest?.nginx) need(managed);
   const versioned = Object.hasOwn(draft, 'release');
   const publicOrigin = publicOriginAction(draft.action);
   const body = bodyAction(draft.action);
   const pinned = Object.hasOwn(draft,'artifact');
   exact(draft, ['connection','project','action','image','port','app','taskId', ...(versioned ? ['release'] : []), ...(pinned ? ['artifact'] : []),
-    ...(publicOrigin ? ['publicBaseUrl'] : []), ...(body ? ['responsesMiB'] : [])]);
+    ...(publicOrigin ? ['publicBaseUrl'] : []), ...(body ? ['responsesMiB'] : []), ...(managed ? ['nginx'] : [])]);
   if (body) need(draft.app === 'gateway-standalone' && [50,128].includes(draft.responsesMiB));
   if (publicOrigin) need(draft.app === 'gateway-standalone' && validPublicOrigin(draft.publicBaseUrl));
   const { connection, project, action, image, port, app, taskId } = draft;
@@ -69,18 +72,21 @@ function select(sql, env, draft, preview = false, manifest) {
       "SELECT 1 FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.image')=? LIMIT 1", key, image).toArray().length);
     else if (action === 'update') need(image !== prior.image);
     else if (apiAction(action) || action === 'persist-objects' || publicOrigin || body) need(profile.id === 'gateway-standalone' && image === prior.image);
-    else need(['verify','restart'].includes(action) && image === prior.image);
+    else need(['verify','restart','nginx'].includes(action) && image === prior.image);
   }
-  return { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
+  const plan = { taskId, connection, revision: host.meta.revision, project, action, image, port, profile,
     ...(manifest ? { manifest } : {}),
     ...(pinned ? { artifact:draft.artifact } : {}),
     ...(versioned ? { release: draft.release } : {}), ...(publicOrigin ? { publicBaseUrl: draft.publicBaseUrl } : {}),
     ...(body ? { responsesMiB: draft.responsesMiB } : {}),
     instance: prior?.instance ?? taskId, previous: prior?.image ?? null, head: prior?.taskId ?? null, latest: last?.id ?? null };
+  if (managed) plan.nginx = selectNginx(sql,plan,declaration(draft.nginx),diff);
+  return plan;
 }
 const draftOf = p => ({ connection: p.connection, project: p.project, action: p.action,
   image: p.image, port: p.port, app: p.profile.id, taskId: p.taskId, ...(p.release ? { release:p.release } : {}),
   ...(p.artifact ? { artifact:p.artifact } : {}),
+  ...(p.nginx ? { nginx:p.nginx.desired } : {}),
   ...(publicOriginAction(p.action) ? { publicBaseUrl:p.publicBaseUrl } : {}),
   ...(bodyAction(p.action) ? { responsesMiB:p.responsesMiB } : {}) });
 function validateSecrets(plan, credentials) {
@@ -97,7 +103,8 @@ function receipt(plan, value) {
   const storage = plan.action === 'persist-objects', publicOrigin = publicOriginAction(plan.action);
   const body = bodyAction(plan.action);
   exact(value, ['taskId','instance','image','status', ...(api ? ['apiAuth'] : []), ...(storage ? ['storageReady'] : []),
-    ...(publicOrigin ? ['publicBaseUrlReady'] : []), ...(body ? ['responsesMiB'] : [])]);
+    ...(publicOrigin ? ['publicBaseUrlReady'] : []), ...(body ? ['responsesMiB'] : []), ...(plan.nginx ? ['nginxHash'] : [])]);
+  if (plan.nginx) need(value.nginxHash === plan.nginx.after.hash);
   if (body) need(value.responsesMiB === plan.responsesMiB);
   if (publicOrigin) need(value.publicBaseUrlReady === true);
   if (storage) need(value.storageReady === true);
@@ -111,10 +118,17 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
   if (op === 'deployment-state') {
     const state = deploymentState(sql,input,allowedCodes);
     if (!input.reconcile || !['unknown','running','executing'].includes(state.status)) return state;
-    need(['install','update','rollback','verify'].includes(state.action));
+    need(['install','update','rollback','verify','nginx'].includes(state.action));
     if (state.status !== 'unknown' && Date.now() - state.created <= 900000) return state;
     await sshAction(vault,owner,'reconcile',{ taskId:state.taskId },execute);
     return deploymentState(sql,input,allowedCodes);
+  }
+  if (op === 'nginx-binding') {
+    need(isUuid(input.previousTaskId));
+    const prior = JSON.parse(row(sql,input.previousTaskId).plan);
+    const plan = select(sql,vault.env,{connection:prior.connection,project:prior.project,app:prior.profile.id,
+      port:prior.port,action:'verify',image:prior.image,taskId:crypto.randomUUID()});
+    return register(sql,plan,input);
   }
   if (op === 'deployment-version') {
     const { target, releases } = input;
@@ -134,6 +148,15 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const draft = { ...binding, action:'verify', image:prior.image, taskId:crypto.randomUUID() };
     const plan = select(sql,vault.env,draft);
     need(plan.head === previousTaskId);
+    if (input.nginx) {
+      const binding = registration(sql,instanceId);
+      need(binding);
+      const result = await execute(host.meta,await unlock(vault,owner,host),{mode:'nginx',plan,binding});
+      exact(result,['status','current','commit']);
+      need(result.status === 'ready' && same(select(sql,vault.env,draft),plan) && same(binding,registration(sql,instanceId)));
+      need(typeof result.commit === 'string' && /^[a-f0-9]{40}$/.test(result.commit));
+      return {instanceId,previousTaskId,image:prior.image,commit:result.commit,binding,current:checkedCurrent(result.current)};
+    }
     if (releases) return sshAction(vault,owner,'releases',{ head:previousTaskId },execute);
     const result = await execute(host.meta,await unlock(vault,owner,host),{ mode:'version',plan });
     need(result.status === 'ready' && same(select(sql,vault.env,draft),plan));
@@ -154,7 +177,8 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
       for (const r of sql.exec(`SELECT json_extract(plan,'$.image') AS image, json_extract(plan,'$.release.tag') AS tag,
         max(rowid) FROM ssh_tasks WHERE slot=? AND status='healthy' AND json_extract(plan,'$.release.tag') IS NOT NULL
         GROUP BY image ORDER BY max(rowid) DESC LIMIT 32`, head.slot)) versions[r.image] = r.tag;
-      instances.push({ ...JSON.parse(head.plan), images, versions });
+      const current = JSON.parse(head.plan);
+      instances.push({ ...current, images, versions, nginxBinding:registration(sql,current.instance) });
     }
     return { hosts: hosts(sql), profiles: profiles(vault.env), instances,
       tasks: tasks.map(({ plan: raw, status, created, code, resolved }) => {
@@ -211,7 +235,9 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const result = await execute(host.meta, await unlock(vault, owner, host), { mode, plan });
     if (result.status === 'unstarted') return { errorCode: rejection(result, mode === 'resolve') };
     need(result.status === 'ready' && same(select(sql, vault.env, input, true, manifest), plan));
-    return plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
+    const resolved = plan.release ? select(sql, vault.env, { ...input, image: result.image }) : plan;
+    if (plan.nginx) Object.assign(resolved.nginx,checkedDiff(plan.nginx,result.nginx,plan.action));
+    return resolved;
   }
   if (op === 'submit') {
     const { plan, credentials, expiresAt } = input;
@@ -228,7 +254,8 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     vault.ctx.storage.transactionSync(() => {
       const prior = row(sql, plan.taskId);
       if (prior) { need(same(JSON.parse(prior.plan), plan)); return; }
-      need(!busy(sql) && Date.now() < due && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan), false, plan.manifest), plan));
+      const diff = plan.nginx && {before:plan.nginx.before,after:plan.nginx.after};
+      need(!busy(sql) && Date.now() < due && Date.now() < expiresAt && same(select(sql, vault.env, draftOf(plan), false, plan.manifest,diff), plan));
       sql.exec('INSERT INTO ssh_tasks VALUES(?,?,?,?,?,?)', plan.taskId, slot(plan), JSON.stringify(plan), 'queued', Date.now(), sealed);
     });
     return { taskId: plan.taskId, status: row(sql, plan.taskId).status };
@@ -264,14 +291,24 @@ export async function sshAction(vault, owner, op, input, execute = executeSsh) {
     const status = row(sql, task.id).status;
     if (status === 'unknown') {
       const host = hostRow(sql, plan.connection); need(host.meta.status === 'ready');
-      receipt(plan, await execute(host.meta, await unlock(vault, owner, host), { mode: 'reconcile', plan }));
+      const result = await execute(host.meta, await unlock(vault, owner, host), { mode: 'reconcile', plan });
       need(same(host, hostRow(sql, plan.connection)));
-      transition(sql, task.id, 'unknown', 'healthy');
+      if (result.status === 'restored') restored(vault.ctx.storage,task,plan,result,'unknown');
+      else { receipt(plan,result); transition(sql, task.id, 'unknown', 'healthy'); }
     } else need(status === 'rejected');
   }
   return { taskId: task.id, status: row(sql, task.id).status };
 }
 
+function restored(storage,task,plan,result,phase) {
+  exact(result,['status','instance','taskId','image','nginxHash']);
+  need(plan.nginx && result.instance === plan.instance && result.taskId === task.id &&
+    result.image === plan.previous && result.nginxHash === plan.nginx.before.hash);
+  storage.transactionSync(() => {
+    transition(storage.sql,task.id,phase,'restored');
+    storage.sql.exec("INSERT OR REPLACE INTO ssh_failures VALUES(?,'NGINX_RESTORED',NULL)",task.id);
+  });
+}
 function failed(storage, task, phase, status, code) {
   const { sql } = storage;
   storage.transactionSync(() => {
@@ -302,6 +339,7 @@ async function collect(vault, owner, task, execute) {
     exact(envelope, ['status','taskId','result']);
     need(envelope.taskId === task.id);
     const { result } = envelope;
+    if (result.status === 'restored') return restored(storage,task,plan,result,'executing');
     if (result.status === 'unstarted') return failed(storage, task, 'executing', 'rejected', rejection(result));
     if (result.status === 'unconfirmed') {
       exact(result, ['status','code','taskId','instance','image']);
@@ -339,6 +377,10 @@ export async function runSshJob(vault, execute = executeSsh, fetchFiles = checke
     const inspection = await execute(host.meta, key, { mode: 'inspect', plan });
     if (inspection.status === 'unstarted') return failed(storage, task, 'running', 'rejected', rejection(inspection));
     need(inspection.status === 'ready');
+    if (plan.nginx) {
+      need(same(registration(sql,plan.instance),plan.nginx.binding));
+      checkNginxInspection(plan,inspection);
+    }
     const due = await scheduleSsh(vault, owner, true);
     need(Date.now() < due && Date.now() - task.created < 120000 && same(host, hostRow(sql, plan.connection)));
     dispatch = () => execute(host.meta, key, { mode:'dispatch', plan, files, credentials });

@@ -1,6 +1,7 @@
 import { bodyLimitProgram } from './ssh-body-limits.mjs';
 import { backgroundProgram } from './ssh-background.mjs';
 import { imageProgram } from './ssh-images.mjs';
+import { nginxProgram } from './ssh-nginx-remote.mjs';
 
 import { gatewayProbe, publicOriginProbe, storageProbe } from './ssh-probes.mjs';
 export { gatewayProbe, publicOriginProbe, storageProbe };
@@ -191,6 +192,7 @@ def storage_snapshot(cid, mode):
     return value
 
 ${bodyLimitProgram}
+${nginxProgram}
 def run():
     global project, root, instance, plan, profile, label, images, identity, app, override, started, code
     ready()
@@ -208,7 +210,8 @@ def run():
     storage = action == 'persist-objects'
     public_origin = action == 'set-public-base-url'
     limits = action == 'set-request-body-limits'
-    preserve = app == 'gateway' and action in ('update','rollback')
+    managed = 'nginx' in plan
+    preserve = app == 'gateway' and (managed or action in ('update','rollback'))
     if limits:
         requested = body_profile(plan['responsesMiB'])
         need(request.get('credentials') is None)
@@ -218,7 +221,7 @@ def run():
     if api or storage or public_origin or limits:
         need(profile['id'] == 'gateway-standalone' and app == 'gateway' and plan['previous'] == plan['image'])
     else:
-        need(action in ('install','update','rollback','restart','verify'))
+        need(action in ('install','update','rollback','restart','verify') or (managed and action == 'nginx'))
     identity = [instance, project, plan['port'], profile]
     images = dict(profile['dependencies'])
     if plan['previous'] or plan['image']:
@@ -233,8 +236,12 @@ def run():
         match()
         if mode == 'reconcile':
             proof = read(receipt)
-            images[app] = profile['repository']+'@'+plan['image']
+            restored = managed and proof['result']['status'] == 'restored'
+            images[app] = profile['repository']+'@'+(plan['previous'] if restored else plan['image'])
             need(proof['ids'] == inventory() and proof['plan'] == plan)
+            if managed:
+                need(not preserve or 'gatewayConfig' in proof)
+                nginx_reconcile(proof)
             if preserve and 'gatewayConfig' in proof:
                 need(proof['gatewayConfig'] == gateway_config(proof['ids'][app]))
             if api:
@@ -272,9 +279,11 @@ def run():
         if not re.fullmatch(r'V[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}',info['tag'] or '') or not re.fullmatch('[0-9a-f]{40}',info['commit'] or ''):
             return {'status':'ready'}
         return dict(status='ready',**info)
+    inspection = nginx_check(old) if managed or mode == 'nginx' else {'status':'ready'}
+    if mode == 'nginx': return inspection
     if mode == 'resolve':
         need(profile['id'] == 'gateway-standalone' and action in ('install','update') and plan['image'] is None)
-        return dict(status='ready',image=resolve_release(profile['repository'],plan['release']))
+        return dict(**inspection,image=resolve_release(profile['repository'],plan['release']))
     if storage:
         need(request.get('credentials') is None)
         current, values = api_config()
@@ -310,7 +319,7 @@ def run():
             if limits:
                 need(read_limits(old[app]) == previous_limits)
     if mode == 'inspect':
-        return {'status':'ready'}
+        return inspection
     need(mode == 'apply')
     if api:
         current, values = api_config()
@@ -337,6 +346,8 @@ def run():
         need(re.fullmatch(r'linux/[a-z0-9_]+', platform))
         for target in targets:
             ensure_image(target, platform)
+        if managed:
+            need(release_labels(image_metadata(targets[0])[4] or {})['commit'] == plan['nginx']['desired']['commit'])
         if 'release' in plan:
             need(profile['id'] == 'gateway-standalone' and action in ('install','update'))
             verify_image(targets[0],platform,plan['release'])
@@ -350,6 +361,8 @@ def run():
             match()
             need(inventory() == old)
             if preserve: need(gateway_config(old[app]) == baseline)
+    if managed:
+        return nginx_apply(old,baseline if preserve else None,receipt)
     started = True
     code = 'SETUP_FAILED'
     if action == 'install':

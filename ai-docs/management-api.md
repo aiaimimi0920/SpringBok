@@ -6,6 +6,8 @@
 
 ## 单独启用和撤销
 
+管理 key 不提供 SSH 连接或 Compose 部署接口。管理员通过 Access 管理连接，云端脚本使用显式配置 `sshTargets` 的[普通部署 key](api.md)访问 `/api/v1/ssh/services`，不从管理站云服务索引推断 VPS 状态。
+
 `ENABLE_ADMIN=yes`，按部署 key 文档设置独立的精确 HTTPS `SBA_API_ORIGIN`，不得与 `ADMIN_ORIGIN` 或 `SBA_POLICY.runnerOrigin` 共用，不改管理站 Access 保护。无需启用部署 key。通过受控的 Worker secret 流程设置 `SBA_MANAGEMENT_API`，JSON 只含以下字段：
 
 | 字段 | 值 |

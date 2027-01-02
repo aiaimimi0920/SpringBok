@@ -16,7 +16,7 @@ API key 可以在已配置的连接、资源与秘密 profile 上计划和提交
 独立 API hostname 使用本页的 key 认证，不能对它自动附加浏览器 Access Cookie。
 
 API 需要 `ENABLE_ADMIN=yes`；部署仍受既有连接、SBA 和 connected 执行开关及绑定约束。
-通过受控 secret 注入流程设置 `SBA_DEPLOYMENT_API`，严格包含以下四个字段：
+通过受控 secret 注入流程设置 `SBA_DEPLOYMENT_API`，以下四个字段必填。仅在需要时增加 `sshTargets`，不接受其他字段。整个 JSON 最多 2048 个字符。
 
 | 字段 | 约束 |
 | --- | --- |
@@ -27,8 +27,7 @@ API 需要 `ENABLE_ADMIN=yes`；部署仍受既有连接、SBA 和 connected 执
 
 客户端原始 key 为 `sbk_` 加 32 字节密码学随机值的 64 位小写十六进制；不能用口令、
 示例常量或应用版本生成。服务端只保存 hash，原始 key 仅由客户端秘密存储持有。
-一个配置只授权一个 owner；拥有 key 即可对该 owner 的现有连接执行本页允许的部署，
-不是单仓库或单实例授权。需要固定实例、固定提交的窄范围委托时，使用
+一个配置只授权一个 owner。普通云部署覆盖该 owner 的现有云连接，SSH 另按目标授权。需要固定实例、固定提交的窄范围云部署委托时，使用
 [Access 限时机器委托](integration.md)。空 owner 保险库与已有 owner 隔离，
 不会自动继承其他人的连接。不要把 key 传给应用 SBA、写入 URL、公开配置、日志或制品。
 API 不直接返回云凭据，但获准部署的固定应用代码仍会在执行端取得其所需云和业务凭据；
@@ -67,7 +66,71 @@ AI 从文件读取 `apiKey` 到内存，只在该精确 HTTPS origin 的 Authori
 密钥提供技术权限，不替代用户对具体服务、版本、目标及部署/更新操作的业务授权。
 AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先查询，UNKNOWN 不重放。
 更新时必须从当前服务快照取得 `instance.id` 和 `previousTaskId`，不能猜测或复用旧 head。
-只使用下表列出的接口。`restart-*` 限于许可前重新派发，不包含 `resume-*` 准备恢复或连接写入、删除、修复。
+只使用本页列出的接口。`restart-*` 限于许可前重新派发，不包含 `resume-*` 准备恢复或连接写入、删除、修复。
+
+## VPS 与 SSH 授权和迁移
+
+升级控制面后，原四字段部署 key 保留原权限和会话格式。管理员通过 Access 在 [VPS 与 Compose](vps.md) 登记并验证直连或 IAP 连接，启用 `ENABLE_CONNECTIONS=yes`、`ENABLE_SSH_PUSH=yes` 及保险库。保留部署 API 原有 SBA 配置和独立域名校验。按同一 owner 的管理站 SSH 记录核对连接 UUID、项目名、应用和回环端口，在原 `SBA_DEPLOYMENT_API` 中增加以下字段，原 key、签发时间和到期时间可保持不变。
+
+```json
+{"sshTargets":[{"connection":"00000000-0000-4000-8000-000000000001","project":"sb-example","app":"gateway-standalone","port":4200}]}
+```
+
+这是字段示例，不能单独替换整个 secret。只接受 1–10 个精确目标，同一连接和项目不得重复，无通配符。空项目授权意味着允许在该位置首次创建，已有项目只管理平台原实例。变更目标清单使不再匹配的确认票失效。删除整个 `sshTargets` 字段撤销 SSH 能力，不中断已登记任务。配置无效会使部署 key 整体拒绝认证。无需重复网页登录，管理 key 和机器委托不继承此能力。
+
+`GET /api/v1/session` 的 `capabilities.sshCompose` 列出已启用的操作名。字段缺失或数组为空时不要调用 SSH。普通云服务使用 `/api/v1/deployments/services`，SSH Compose 使用 `/api/v1/ssh/services`，节点出站使用原有节点身份和 `/node/v2/vps/execute/`。三者不共享实例或任务 ID。部署 key 不能读写 SSH 凭据、主机指纹、IAP 身份、任意文件或命令，也不能变更连接、轮换密钥、修改网关配置、取消或人工解除失败锁。
+
+### SSH API 合同
+
+下表路径统一以 `/api/v1/ssh/` 开头，POST 沿用上文 Bearer、Origin、CSRF 和 JSON 要求，最多 16384 字节。目标为上面四个字段，父版本为 `instanceId` 和 `previousTaskId`，均在请求顶层。新建时两者均为 `null`，其余情况原样使用服务索引中当前的两个 UUID。`port` 是服务回环端口，与 SSH 登录端口无关。
+
+| 方法和路径 | 请求与结果 |
+| --- | --- |
+| GET services | 返回 `channel=ssh-compose`、脱敏 `connections` 和精确授权的 `services`。连接只给 UUID、状态、修订号和 `direct` / `iap`。每个服务含目标、仓库、父版本、最后健康回执 `current`、最近任务 `latest`、状态和历史健康摘要 `images`。未首装时 `current` 为空。 |
+| POST versions | 目标和父版本。通过 SSH 校验现场容器、镜像 ID、摘要与健康，并返回 `image`、`version` 和 `sourceCommit`，不依赖 GitHub。旧手填摘要可能没有版本记录，优先使用此接口。无法识别的标签返回 `null`，不能用模板提交代替应用提交。 |
+| POST releases | Gateway 目标和父版本。返回稳定版 `releases` 及匹配的 `current` 版本。新装可传空父版本。 |
+| POST plan | 目标、父版本、`action` 和下述镜像选择。`install` 首装，`update` 同实例更新，`rollback` 只传该实例历史健康的另一 `image`，不回退数据。 |
+| POST verify | 目标、父版本、`action: "verify"` 和当前 `image`，生成独立核验计划。仍需确认并提交，不重建容器。 |
+| POST submit | 只传原样的 `plan`、`expiresAt`、`confirmation` 和 `credentials`。仅 Gateway 首装需两项不同的业务秘密 `{"management":"…","apiKey":"…"}`，各 32–128 位字母数字、下划线或连字符。其余一律 `null`。不得传部署 key。 |
+| POST state | 只传该次计划返回的 `taskId`、`instanceId`、`previousTaskId`，即使已有后续版本也要用原三元组。 |
+| POST reconcile | 同 `state`。按原任务核对首装、升级、回滚或独立验证的未知结果和现场回执，不重新执行 Compose。管理操作的未决任务由管理员核对。 |
+
+首装和更新只选一种来源。Gateway 稳定版传 `image: null` 和 `release: {tag, commit}`，预览解析固定摘要。经独立审核的固定镜像传 `image: "sha256:…"` 和 `artifact: {tag, commit}`，执行时核对平台、仓库、完整摘要和 OCI 标签，标签不构成签名。两种 `tag` 均形如 `V1.2.3`，`commit` 为 40 位小写十六进制。采用 `.sba/vps.json` 的 HTTP 应用只传 `image: null` 和顶层 `commit`，执行前复核声明。禁止传任意仓库、Compose、环境变量或 SSH 参数。
+
+预览返回顶层任务三元组、`plan`、`expiresAt` 和 `confirmation`。核对 `plan.connection`、`project`、`port`、`profile.id`、`instance`、`head`、`previous`、来源和 `image`，保留原字段顺序。确认有效期最多两分钟且不超过 key 期限。同票重复提交不会重复执行。写前记下三元组，丢响应时先查 `state`。`queued`、`running`、`executing` 只轮询，`unknown` 只核对，不自动重放。`rejected` 表示未开始写入。`current` 是历史健康证据，`latest` 可能未确认，不能推断当前在线。`healthy` 后重新读索引，独立验证也会推进 `previousTaskId`。业务验收另做。
+
+失败任务的版本和摘要表示请求目标。若同一连接和项目最近一次首装尝试使用了不同应用或端口，管理员须先核对并处理原项目或授权另一空项目。不会向新目标披露旧尝试的任务 ID。
+
+### Gateway 最小 Node.js 示例
+
+将部署密钥文件路径放入 `SPRINGBOK_KEY_FILE`，内容格式见上文。以下代码保存为 `.mjs`，只查询指定实例。将 origin 和 UUID 换为独立核准值，避免把密钥发往错误站点。
+
+```js
+import { readFile } from 'node:fs/promises';
+const origin = 'https://deployment-api.example.invalid';
+const secret = JSON.parse(await readFile(process.env.SPRINGBOK_KEY_FILE, 'utf8'));
+if (secret.origin !== origin || !/^sbk_[0-9a-f]{64}$/.test(secret.apiKey)) throw Error('credential');
+let csrf;
+async function api(path, body) {
+  const headers = { authorization: 'Bearer ' + secret.apiKey };
+  if (body) Object.assign(headers, { origin, 'content-type':'application/json', 'x-csrf-token':csrf });
+  const r = await fetch(origin + '/api/v1/' + path, { method:body ? 'POST' : 'GET',
+    headers, redirect:'error', body:JSON.stringify(body), signal:AbortSignal.timeout(60000) });
+  if (!r.ok) throw Error(path + ' HTTP ' + r.status);
+  return r.json();
+}
+const session = await api('session');
+csrf = session.csrf;
+if (!session.capabilities?.sshCompose?.includes('services')) throw Error('SSH disabled');
+const id = '00000000-0000-4000-8000-000000000002';
+const s = (await api('ssh/services')).services.find(x => x.instanceId === id && x.app === 'gateway-standalone');
+if (!s) throw Error('target');
+const { connection, project, app, port, instanceId, previousTaskId } = s;
+const base = { connection, project, app, port, instanceId, previousTaskId };
+console.log(await api('ssh/versions', base));
+```
+
+获准更新时，用 `await api('ssh/releases', base)` 选择已批准的 `release`，再调用 `const p = await api('ssh/plan', {...base, action:'update', image:null, release})`。核准精确提交、摘要及上述绑定并保存任务三元组后，在同一进程执行 `await api('ssh/submit', {plan:p.plan, expiresAt:p.expiresAt, confirmation:p.confirmation, credentials:null})`。按 `await api('ssh/state', {taskId:p.taskId, instanceId:p.instanceId, previousTaskId:p.previousTaskId})` 轮询。不要打印票、请求头或业务秘密。
 
 ## 可用接口
 
@@ -77,7 +140,7 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 | GET /api/v1/connections | 当前 owner 的公开连接快照，无凭据 |
 | GET /api/v1/resources | 当前 owner 的资源登记快照 |
 | GET /api/v1/deployments | 返回 `tasks` 与 `executionEnabled`。`tasks` 按登记顺序从新到旧，每项只有 `taskId` 和 `createdAt`（Unix 毫秒）；查看任务详情用 `state` |
-| GET /api/v1/deployments/services | 服务索引 |
+| GET /api/v1/deployments/services | 普通云服务索引。授权 SSH 目标另见上文 `GET /api/v1/ssh/services` |
 | POST /api/v1/deployments/catalog | `{github, cursor}`；github 为 `{id, revision}`，首次 cursor 为 `""` |
 | POST /api/v1/deployments/versions | `{github, repository, cursor}` |
 | POST /api/v1/deployments/application | `{github, repository, sourceSha}`；null 读取默认分支 HEAD，返回固定 SHA |

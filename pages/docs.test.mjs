@@ -85,6 +85,7 @@ test('both audiences share references and tested examples', async () => {
   for (const text of ['SBA_MANAGEMENT_API', 'proofKey', '"expiresAt": null', '永久授权', '24 小时', 'sbm_', 'openManagementClient', '/api/v1/admin/session',
     'acceptUnverifiedReferences', 'prepareEnrollment', 'delete-reconcile', '不代表线上已启用']) assert.ok(management.includes(text), text);
   const api = await readFile(resolve(root, 'ai-docs/api.md'), 'utf8');
+  for (const text of ['sshTargets','capabilities.sshCompose','/api/v1/ssh/services','POST versions','POST reconcile','POST verify','previousTaskId','sourceCommit']) assert.ok(api.includes(text),text);
   const validation = await readFile(resolve(root, 'ai-docs/validation.md'), 'utf8');
   for (const guide of [management, api]) for (const field of ['lane.status', 'lane.taskIds', 'not-held', 'unknown']) assert.ok(guide.includes(field), field);
   for (const label of ['恢复候选', '待验证', '通道占用']) assert.ok(validation.includes(label), label);

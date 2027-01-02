@@ -6,7 +6,7 @@
 
 只管理 SpringBok 创建的项目。不扫描、导入、接管或覆盖已有服务。服务器已有手动部署时，应使用不同项目和空闲回环端口；旧服务、数据迁移、代理切流及下线均由管理员另外安排。不要把旧项目改名或复制标记冒充新实例。
 
-1. 在有 `CONNECTIONS` SQLite Durable Object 的控制面启用 `ENABLE_ADMIN=yes`、`ENABLE_CONNECTIONS=yes`、`ENABLE_SSH_PUSH=yes`，按原连接保险库要求绑定 `CONNECTIONS_ENCRYPTION_KEY`。不需要节点加入、轮询、SBA 执行器或 GitHub token。入口仅限 Access 登录的管理员，部署 key、管理 key 和机器委托均不授权 SSH。
+1. 在有 `CONNECTIONS` SQLite Durable Object 的控制面启用 `ENABLE_ADMIN=yes`、`ENABLE_CONNECTIONS=yes`、`ENABLE_SSH_PUSH=yes`，按原连接保险库要求绑定 `CONNECTIONS_ENCRYPTION_KEY`。管理站 SSH 推送不需要节点加入、轮询、SBA 执行器或 GitHub token。只有 Access 管理员可以配置连接。需要无浏览器自动化时，按[部署 key 合同](api.md)显式配置 `sshTargets` 并使用 `/api/v1/ssh/services`，管理 key 和机器委托不授权 SSH。
 2. Linux 主机需 `/usr/bin/python3`（3.9+）、`/usr/bin/docker`、本地 Docker 套接字和 Compose 2.20+。使用独立非 root 账号，主目录可写，镜像仓库权限由主机维护。Docker 套接字接近主机管理员权限，不能把应用或普通用户视为可信部署人。
 3. 在“连接设置 → VPS / SSH 连接”选通道。公网直连填不经 Cloudflare 反向代理的主机名或公网 IPv4、端口；Google Cloud IAP 按下节填写目标。两者都要填部署用户及独立核实的 SSH 主机 `SHA256:` 指纹。生成专用 Ed25519 密钥后，仅将显示的公钥加入该账号并验证；也可导入专用私钥文件和可选口令。建议限制转发和 PTY。主机密钥不匹配时停止，不接受首次连接自动信任。轮换须在同一目标验证新凭据，失败不覆盖旧凭据。停用不撤销服务器公钥。密钥和口令只在控制面加密托管，不回显、不写日志或应用文件。
 4. 在“服务 → VPS / SSH 部署 → 新建 VPS 服务”选择目标、应用、新项目名（`sb-` 加小写字母开头的 1–31 位小写字母、数字或连字符）、回环端口（1024–65535）和已独立核对来源、架构与兼容性的 `sha256:` 镜像摘要。Gateway 也可选择稳定版。预览只做检查；两分钟内确认，确认绑定登录会话、连接版本、任务、配置和实例历史。任务排队时可以撤回；刷新 SSH 查看回执。
@@ -59,6 +59,8 @@ Gateway 新安装固定使用本地对象存储 `/data/objects`（位于独立�
 随后常规更新、重启和镜像回滚使用同一受管环境。真实模型调用与外部流量切换单独验收。
 
 ### Gateway 请求体上限
+
+SSH 更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Redis 容器身份、`/data` 具名卷、部署文件及运行配置，不写 Nginx。保留现场自定义值，切勿用示例覆盖生产。若已批准单 IP 并发 200、每分钟 2000 请求、burst 333，另由运维在变更前后比对生效的限流区、各 location 的请求体上限和请求头白名单，再验证 HTTP、SSE 和 WebSocket。部署 key 不读代理文件，容器健康无法证明公网代理或数据库迁移已验收。
 
 在“管理实例 → 配置请求体上限”选择 128 MiB，恢复默认时选择 50 MiB。操作 `set-request-body-limits` 只接受整数 `responsesMiB` 为 `50` 或 `128`，仅用于已将对象持久化到 `/data/objects` 的受管 `gateway-standalone` 原实例。未设置时按 50 MiB 处理；拒绝重复设置、非受管组合和容器与配置不一致的情况。
 

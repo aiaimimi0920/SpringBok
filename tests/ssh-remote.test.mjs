@@ -295,6 +295,8 @@ with tempfile.TemporaryDirectory() as directory:
         config = containers[name]['Config']
         config['Image'] = config['Image'].removeprefix('docker.io/library/')
     plan.update(action='update',head=first,taskId=str(uuid.uuid4()),previous=plan['image'],image='sha256:'+'2'*64)
+    mount = containers['gateway']['Mounts'][0]
+    mount['RW']=False; run('inspect','unstarted'); mount['RW']=True
     labels = containers['gateway']['Config']['Labels']
     labels['springbok.instance']='manual'; run('apply','unstarted'); labels['springbok.instance']=first
     containers['manual']=containers.pop('gateway'); run('apply','unstarted'); containers['gateway']=containers.pop('manual')
@@ -338,6 +340,9 @@ with tempfile.TemporaryDirectory() as directory:
     run('apply','healthy'); run('reconcile','healthy')
     assert not pulls
     assert len(changes)==2 and (root/'.env').read_text()==env
+    containers['gateway']['Config']['Env'].append('GATEWAY_MAX_BODY_RESPONSES=52428800')
+    run('reconcile','unstarted'); containers['gateway']['Config']['Env'].pop()
+    run('reconcile','healthy')
     def advance(action):
         plan.update(action=action,head=plan['taskId'],taskId=str(uuid.uuid4()),previous=plan['image'])
     del plan['release']; advance('verify'); run('version','ready')

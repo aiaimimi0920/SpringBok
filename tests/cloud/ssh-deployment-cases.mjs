@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { connectionsFixture } from './connections-fixture.mjs';
+import { releaseFixture, sourceApp, manifestFixture } from './ssh-release-fixture.mjs';
+import { flags, provision, ref, ticket } from './ssh-key-client.mjs';
+import { accountFixture, iap } from '../iap-fixture.mjs';
+
+const endpoint = { name:'Private host',host:'ssh.example.invalid',port:22,username:'deploy',fingerprint:'SHA256:'+'B'.repeat(43) };
+const credentials = { management:crypto.randomUUID(),apiKey:crypto.randomUUID() };
+const image = 'sha256:'+'1'.repeat(64), next = 'sha256:'+'5'.repeat(64);
+const artifact = { tag:'V1.2.0',commit:'a'.repeat(40) };
+const initial = { action:'install',instanceId:null,previousTaskId:null,image,artifact };
+const head = p => ({ instanceId:p.instanceId,previousTaskId:p.taskId });
+async function setup(t,project='sb-test',connection=endpoint) {
+  const { f,state } = await connectionsFixture({ ...flags,TEST_SSH:'yes',VPS_HTTP_APPS:JSON.stringify([sourceApp]) });
+  t.after(() => f.close());
+  const x = await provision(f,connection);
+  const target = { connection:x.host.id,project,port:4200,app:'gateway-standalone' };
+  const start = async (targets=[target]) => { await x.configure(targets); return x.call('/session'); };
+  const run = async (preview,values=null) => {
+    const result = await x.call('submit',ticket(preview,values));
+    assert.deepEqual(ref(result),ref(preview));
+    await (await x.vault()).runPush();
+    return x.call('state',ref(preview));
+  };
+  return { ...x,f,state,target,start,run };
+}
+
+test('deployment SSH requires an exact owner grant and leaves Access, cloud, management and node routes separate',async t => {
+  const { call,configure,target,start,f } = await setup(t);
+  await configure(undefined); assert.ok(!(await call('/session')).capabilities);
+  await call('services',undefined,403);
+  for (const bad of [[],[target,target],[{...target,host:'private'}],[{...target,connection:'*'}],[{...target,port:22}],true]) {
+    await configure(bad); await call('/session',undefined,403);
+  }
+  const session = await start(); assert.ok(session.capabilities.sshCompose.includes('verify'));
+  await call('services',undefined,401,{authorization:'Bearer sbk_'+'a'.repeat(64)});
+  await call('services',undefined,401,{authorization:'Bearer sbm_'+'b'.repeat(64)});
+  await call('services',undefined,403,{cookie:'test=1'});
+  await call('plan',{},403,{'x-csrf-token':'bad'}); await call('plan',{},403,{origin:'https://other.invalid'});
+  for (const route of ['add','disable','rotate','generate','abort','cancel','exec','files','preview','/admin/ssh','/nodes/vps']) await call(route,{},403);
+  const index = await call('services');
+  assert.deepEqual(index.connections,[{connection:target.connection,revision:2,status:'ready',transport:'direct'}]);
+  assert.equal(index.services[0].current,null); assert.equal(index.channel,'ssh-compose');
+  assert.ok(!JSON.stringify(index).includes(endpoint.name));
+  for (const patch of [{connection:crypto.randomUUID()},{app:sourceApp.id},{port:4201},{project:'sb-other'},{owner:'other'},
+    {command:'id'},{action:'rotate-api'},{action:'restart'},{instanceId:'dc-'+'1'.repeat(32)},{artifact:undefined},{image:'latest'}]) {
+    await call('plan',{...target,...initial,...patch},409);
+  }
+  const plan = await call('plan',{...target,...initial});
+  await configure([target],{ ownerActor:'1'.repeat(64) }); await call('/session');
+  assert.deepEqual((await call('services')).services,[]);
+  await call('plan',{...target,...initial},409); await call('submit',ticket(plan,credentials),409);
+  await call('state',ref(plan),409);
+  f.bindings.ENABLE_SSH_PUSH='no'; await start(); await call('services',undefined,503);
+});
+
+test('deployment SSH never exposes a cancelled install on a different granted port through plan.latest',async t => {
+  const { call,target,start,admin } = await setup(t);
+  await start();
+  const plan = await call('plan',{...target,...initial});
+  await call('submit',ticket(plan,credentials));
+  await admin('/cancel',{taskId:plan.taskId});
+  const shifted = { ...target,port:target.port+1 };
+  await start([shifted]);
+  assert.equal((await call('services')).services[0].latest,null);
+  await call('state',ref(plan),409);
+  await call('plan',{...shifted,...initial},409);
+  await start();
+  assert.equal((await call('plan',{...target,...initial})).plan.latest,plan.taskId);
+});
+
+test('deployment SSH uses short server-bound tickets, exact parents, atomic admission and historical rollback',async t => {
+  const { call,target,start,run,vault,state,key } = await setup(t);
+  releaseFixture(state); await start();
+  const install = await call('plan',{...target,...initial});
+  const body = ticket(install,credentials);
+  for (const patch of [{ expiresAt:1 },{ expiresAt:Date.now()+150000 },{confirmation:'0'.repeat(64)},
+    {plan:{...install.plan,image:next}},{plan:{...install.plan,instance:crypto.randomUUID()}},
+    {credentials:{...credentials,apiKey:key}},{credentials:{...credentials,privateKey:'bad'}}]) await call('submit',{...body,...patch},409);
+  await start([target,{...target,project:'sb-another'}]); await call('submit',body,409);
+  await start();
+  await Promise.all([call('submit',body),call('submit',body)]);
+  const db = await vault(); assert.equal((await db.rawPush())[1].length,1);
+  for (const s of [key,...Object.values(credentials)]) assert.ok(!JSON.stringify(await db.rawPush()).includes(s));
+  await db.runPush(); assert.equal(await db.dispatchCount(),1);
+  assert.equal((await call('submit',body)).status,'healthy');
+  const base = { ...target,...head(install) };
+  assert.equal((await call('versions',base)).version,artifact.tag);
+  const release = (await call('releases',base)).releases[0];
+  const update = { ...base,action:'update',image:null,release };
+  for (const bad of [{instanceId:crypto.randomUUID()},{previousTaskId:crypto.randomUUID()}]) {
+    await call('plan',{...update,...bad},409); await call('versions',{...base,...bad},409);
+  }
+  const a = await call('plan',update), b = await call('plan',update);
+  assert.equal(a.plan.image,next);
+  await call('submit',ticket(a)); await call('submit',ticket(b),409);
+  await db.runPush(); await call('submit',ticket(b),409);
+  assert.equal((await call('state',ref(a))).sourceCommit,release.commit);
+  await call('state',{...ref(a),previousTaskId:null},409);
+  await call('reconcile',{...ref(a),instanceId:crypto.randomUUID()},409);
+  await call('plan',update,409);
+  const verification = await call('verify',{ ...target,...head(a),action:'verify',image:next });
+  assert.equal((await run(verification)).version,release.tag);
+  const rollback = { ...target,...head(verification),action:'rollback',image };
+  await call('plan',{...rollback,image:'sha256:'+'9'.repeat(64)},409);
+  assert.equal((await run(await call('plan',rollback))).version,artifact.tag);
+  const service = (await call('services')).services[0];
+  assert.equal(service.instanceId,install.taskId); assert.equal(service.current.image,image);
+  assert.equal(service.current.health,'healthy'); assert.equal(await db.dispatchCount(),4);
+});
+
+test('deployment SSH discovers an existing IAP Gateway created via Access without exposing host or Google identity',async t => {
+  const { account } = await accountFixture();
+  const { host:ignored,...base } = endpoint;
+  const { admin,start,call,vault,target } = await setup(t,'sb-deployed',{...base,iap,serviceAccount:account});
+  const install = await admin('/preview',{...target,taskId:crypto.randomUUID(),action:'install',image});
+  await admin('/submit',ticket(install,credentials)); await (await vault()).runPush();
+  await start();
+  const index = await call('services'), service = index.services[0];
+  assert.equal(index.connections[0].transport,'iap');
+  for (const value of [account.client_email,account.private_key_id,iap.instance,iap.project]) assert.ok(!JSON.stringify(index).includes(value));
+  assert.equal(service.instanceId,install.plan.taskId); assert.equal(service.current.version,null);
+  const version = await call('versions',{...target,...head(service.current)});
+  assert.equal(version.image,image); assert.equal(version.sourceCommit,artifact.commit);
+  await start([{...target,project:'sb-other'}]);
+  assert.equal((await call('services')).services[0].current,null);
+  await call('state',ref(service.current),409); await call('reconcile',ref(service.current),409);
+});
+
+test('deployment SSH unknown receipt survives restart and reconciles once without replay',async t => {
+  const { start,call,vault,run,target,f } = await setup(t,'sb-lost'); await start();
+  const plan = await call('plan',{...target,...initial});
+  assert.equal((await run(plan,credentials)).status,'executing');
+  await (await vault()).expirePush(); await (await vault()).runPush(); await f.restart();
+  assert.equal((await call('state',ref(plan))).status,'unknown');
+  await call('plan',{...target,...initial},409);
+  assert.equal((await call('reconcile',ref(plan))).status,'healthy');
+  assert.equal((await call('reconcile',ref(plan))).status,'healthy'); assert.equal(await (await vault()).dispatchCount(),1);
+});
+
+test('deployment SSH binds approved public manifest bytes and commit without accepting raw Compose',async t => {
+  const { start,call,run,target,state } = await setup(t);
+  const app = {...target,app:sourceApp.id}; await start([app]);
+  const manifest = manifestFixture(state);
+  const draft = { ...app,action:'install',instanceId:null,previousTaskId:null,commit:manifest.commit,image:null };
+  await call('plan',{...draft,commit:'main'},409); await call('plan',{...draft,compose:'unsafe'},409);
+  const planned = await call('plan',draft); assert.equal(planned.plan.image,manifest.value.image);
+  assert.equal((await run(planned)).sourceCommit,manifest.commit);
+});

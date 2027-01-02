@@ -1,8 +1,9 @@
 const actions = { install:'首次部署', update:'更新镜像', verify:'核验', restart:'重启', rollback:'回滚镜像',
   'verify-api':'核验 API 鉴权', 'rotate-api':'轮换 API 密钥', 'persist-objects':'持久化对象存储',
-  'set-public-base-url':'配置公网基础地址', 'set-request-body-limits':'配置请求体上限' };
+  'set-public-base-url':'配置公网基础地址', 'set-request-body-limits':'配置请求体上限', nginx:'更新 Nginx 片段' };
 const states = { pending:'待验证', ready:'验证通过', failed:'验证失败', disabled:'已停用', queued:'已排队', running:'检查中',
-  executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', aborted:'已核实原状并终止', unknown:'结果未知，后续写入已阻止' };
+  executing:'部署中', cancelled:'已撤回', rejected:'未执行', healthy:'容器健康', restored:'已恢复原配置，原服务健康',
+  aborted:'已核实原状并终止', unknown:'结果未知，后续写入已阻止' };
 function el(tag, text = '', css = '') {
   const node = document.createElement(tag); node.textContent = text; node.className = css; return node;
 }
@@ -270,9 +271,11 @@ export function sshPanel(session, page) {
     for (const { plan, status, created, code, canAbort } of snapshot.tasks) {
       const api = ['rotate-api','verify-api'].includes(plan.action);
       const label = plan.action === 'set-public-base-url' && status === 'healthy' ? '公网地址就绪验证通过' : plan.action === 'persist-objects' && status === 'healthy' ? '持久化验证通过' : api && status === 'healthy' ? 'API 鉴权通过' : api && status === 'rejected' ? '检查未通过，未变更' : states[status];
-      const detail = plan.action === 'set-request-body-limits' ? ` · ${plan.responsesMiB} MiB` : '';
+      const detail = plan.nginx ? ` · 目标 Nginx v${plan.nginx.desired.version}` :
+        plan.action === 'set-request-body-limits' ? ` · ${plan.responsesMiB} MiB` : '';
+      const outcome = plan.nginx && status === 'healthy' ? 'Nginx 与容器核验通过' : label;
       const diagnostic = code && status !== 'healthy' ? ` · ${code}` : '';
-      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]}${detail} · ${label}${diagnostic} · ${plan.taskId}`));
+      content.append(el('p',`${new Date(created).toLocaleString()} · ${plan.project} · ${actions[plan.action]}${detail} · ${outcome}${diagnostic} · ${plan.taskId}`));
       if (status === 'queued') content.append(button('撤回任务', () => save('cancel',{taskId:plan.taskId})));
       if (status === 'unknown' || (['executing','running'].includes(status) && Date.now()-created>900000)) {
         content.append(button('核对原任务', () => save('reconcile',{taskId:plan.taskId})));

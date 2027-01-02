@@ -54,7 +54,7 @@ def background():
     record = read(job/'result')
     need(record['binding'] == binding)
     result = record['result']
-    if result['status'] == 'healthy':
+    if result['status'] in ('healthy','restored'):
         mode = 'reconcile'
         need(locked_run() == result)
     return dict(status='finished',taskId=task,result=result)

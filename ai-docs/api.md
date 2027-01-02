@@ -101,6 +101,23 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 
 失败任务的版本和摘要表示请求目标。若同一连接和项目最近一次首装尝试使用了不同应用或端口，管理员须先核对并处理原项目或授权另一空项目。不会向新目标披露旧尝试的任务 ID。
 
+### 受管 Nginx 部署
+
+先按 [VPS 站点登记](vps.md)完成管理员绑定。检查 `capabilities.sshNginx` 包含 `nginx`、`services` 返回目标的 `nginx: true`。普通部署 key 沿用原 `sshTargets`、同源和 CSRF。`POST /api/v1/ssh/nginx` 只接受目标和健康父版本，现场核对后返回 `instanceId`、`previousTaskId`、运行镜像 `image`、OCI `commit`、`binding: {site,revision,baseline,versions}` 和 `current: {version,contentEncoding,hash}`。不返回原始配置或诊断。若未绑定、主机策略不匹配或现场漂移，停止并由管理员核对。
+
+以下片段沿用下方示例的 `api` 和 `base`，仅生成从模板 1 到模板 2 的预览。
+
+```js
+const live = await api('ssh/nginx', base);
+if (live.current.version !== 1 || !live.binding.versions.includes(2)) throw Error('template');
+const nginx = {version:2, contentEncoding:true, expectedHash:live.current.hash, commit:live.commit};
+const p = await api('ssh/plan', {...base, action:'nginx', image:live.image, nginx});
+```
+
+- 仅更新 Nginx 时使用当前摘要和提交，必须实际改变版本。模板 1 固定 `contentEncoding: false`，模板 2 固定 `true`。摘要格式为 `sha256:` 加 64 位小写十六进制。禁止传站点、路径、原文或额外指令。
+- 仅更新镜像沿用原请求。联合更新在 `action: "update"` 上增加 `nginx`，其中 `commit` 改为目标 `release.commit`、`artifact.commit` 或 HTTP 声明版本 2 的 `imageCommit`。允许模板不变。审阅 `plan.nginx.binding`、`desired`、`before` 和 `after` 以及镜像、父任务和目标。确认后按原流程提交，`credentials: null`。
+- `healthy` 后刷新父任务和现场。独立验收调用 `ssh/verify`，传 `action: "verify"`、当前 `image` 和相同格式的 `nginx`，全部取当前值，仍须提交。核对 `state.nginx.effectiveHash` 与查询结果。`NGINX_CHECK_FAILED` 表示预检失败。`restored` 与 `NGINX_RESTORED` 表示已核实原配置和原服务，健康父任务未推进。任务中的镜像及 `nginx.hash` 仍是请求目标。`unknown` 的生效摘要为空，只用原三元组 `reconcile` 读取原回执并复核现场。无证据时保持阻塞，不重发、不使用普通镜像终止接口。
+
 ### Gateway 最小 Node.js 示例
 
 将部署密钥文件路径放入 `SPRINGBOK_KEY_FILE`，内容格式见上文。以下代码保存为 `.mjs`，只查询指定实例。将 origin 和 UUID 换为独立核准值，避免把密钥发往错误站点。

@@ -44,7 +44,7 @@ VPS 先检查精确版本标签。若本地没有该标签（例如只按摘要�
 
 `gateway-standalone` 使用 Gateway 的 `deploy/springbok.ssh.json` 审核快照。控制面从固定公开提交读取生产具名卷 Compose 和完整的 12 个初始化 SQL 文件，要求各文件直接返回 HTTP `200`，不跟随重定向；再按清单顺序对每个相对路径、零字节、LF 规范化内容、零字节的拼接验证 SHA-256。模板或依赖变化需要同步审阅两个仓库，不加载用户提供的 Compose、SQL 或远程命令。预览使用的应用镜像摘要与初始化模板提交是不同的标识。
 
-确认时输入独立生成并妥善保管的管理令牌和 API 密钥，各 32–128 位字母、数字、短横线或下划线。仅排队时加密暂存，执行时经 SSH 标准输入传递。主机另生成数据库密码和 API 签名秘密，保留在 `~/.springbok-<项目名>/.env`（0600）。新建独立网络和具名卷，启用固定摘要的 PostgreSQL、Redis 和 Gateway。仅发布至 `127.0.0.1`，关闭远程控制台。后续只更新 Gateway，不自动执行数据库迁移或修改 Nginx。另按 Gateway `deploy/vps-nginx.md` 验收鉴权、流式与续接。不要在该目录用裸 Compose 命令覆盖镜像或标签。
+确认时输入独立生成并妥善保管的管理令牌和 API 密钥，各 32–128 位字母、数字、短横线或下划线。仅排队时加密暂存，执行时经 SSH 标准输入传递。主机另生成数据库密码和 API 签名秘密，保留在 `~/.springbok-<项目名>/.env`（0600）。新建独立网络和具名卷，启用固定摘要的 PostgreSQL、Redis 和 Gateway。仅发布至 `127.0.0.1`，关闭远程控制台。普通镜像更新只更新 Gateway，不自动执行数据库迁移或修改 Nginx。另按 Gateway `deploy/vps-nginx.md` 验收鉴权、流式与续接。不要在该目录用裸 Compose 命令覆盖镜像或标签。
 
 ### Gateway 对象存储持久化
 
@@ -62,13 +62,41 @@ Gateway 新安装固定使用本地对象存储 `/data/objects`（位于独立�
 
 ### Gateway 请求体上限
 
-SSH 更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Redis 容器身份、`/data` 具名卷、部署文件及运行配置，不写 Nginx。保留现场自定义值，切勿用示例覆盖生产。若已批准单 IP 并发 200、每分钟 2000 请求、burst 333，另由运维在变更前后比对生效的限流区、各 location 的请求体上限和请求头白名单，再验证 HTTP、SSE 和 WebSocket。部署 key 不读代理文件，容器健康无法证明公网代理或数据库迁移已验收。
+未附带受管 Nginx 声明的 SSH 镜像更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Redis 容器身份、`/data` 具名卷、部署文件及运行配置，不写 Nginx。保留现场自定义值，切勿用示例覆盖生产。若已批准单 IP 并发 200、每分钟 2000 请求、burst 333，另由运维在变更前后比对生效的限流区、各 location 的请求体上限和请求头白名单，再验证 HTTP、SSE 和 WebSocket。部署 key 不读代理文件，容器健康无法证明公网代理或数据库迁移已验收。
 
 在“管理实例 → 配置请求体上限”选择 128 MiB，恢复默认时选择 50 MiB。操作 `set-request-body-limits` 只接受整数 `responsesMiB` 为 `50` 或 `128`，仅用于已将对象持久化到 `/data/objects` 的受管 `gateway-standalone` 原实例。未设置时按 50 MiB 处理；拒绝重复设置、非受管组合和容器与配置不一致的情况。
 
 确认后将 `GATEWAY_MAX_REQUEST_BODY_BYTES` 和 `GATEWAY_MAX_BODY_RESPONSES` 同步设为所选字节数，`GATEWAY_MAX_BODY_CHAT_COMPLETIONS` 固定为 `52428800`。仅按原镜像重建 Gateway，可能短暂中断。验证环境、原数据卷、依赖容器和现有 API 鉴权；没有模型调用。`unknown` 时核对原任务，不重复提交。回滚镜像不恢复上限。
 
 此操作不修改 Nginx。反向代理需要分别核对 `/v1/responses` 和 `/v1/responses/compact` 的请求体限制；建议只调整这两个精确路径。较大请求会增加并发内存和代理临时磁盘用量，不会增加模型上下文窗口。上线后用无密钥合成请求分别验证两个路径的边界和鉴权。
+
+### 受管 Nginx 站点
+
+管理员在已有 SSH Compose 健康实例上一次性登记。此后，持有该目标授权的普通部署 key 可按[部署 API](api.md)单独切换片段或连同镜像更新。支持原直连和 IAP 连接，客户端不接触 SSH 私钥、Google 凭据、主机路径或 Nginx 全文。此功能不改变出站节点执行器。首个模板只服务于两个固定的 Responses 路径。
+
+1. 备份并审阅实际生效的站点和 include 关系。保留证书、认证、请求头白名单、SSE、WebSocket、超时、限流、数据卷和数据库。不要覆盖为仓库默认站点。Gateway 须已完成对象持久化和 128 MiB 容器配置。确认同一站点按单 IP 限并发 200、每分钟 2000 请求、burst 333，两个精确 location 各有 `client_max_body_size 128m;`、回环上游、显式 `proxy_pass_request_headers off;`、Authorization、`proxy_buffering off;` 和读写超时。可沿用单层绝对路径头部 include。检查代理头指令的继承关系，确保两个 location 已有自己的白名单，且没有重复设置 Content-Encoding。helper 只做固定布局检查和摘要比对，管理员须核实指令归属、继承和实际转发行为。
+2. 在 Linux 主机以 root 安装本版本的 `src/vps/springbok-nginx.py` 到 `/usr/local/sbin/springbok-nginx`，属主 root、模式 0755。使用 `/usr/bin/python3`、`/usr/sbin/nginx` 的默认配置和主进程、`/usr/bin/unshare`、`mount`、`/usr/bin/sudo`。要求私有挂载命名空间和 bind mount 可用。目录 `/etc/nginx/springbok` 设为 root 0700，文件 0600，不使用链接、通配 include 或非 root 可写目录。所有配置写入者与 reload 操作都须配合该目录的排他 `flock`。用 `visudo` 仅授权无参数调用，例如 `deploy ALL=(root) NOPASSWD: /usr/local/sbin/springbok-nginx ""`。不要授予部署 key 交互登录。现有 Docker 管理账号仍须视为高权限主机身份。
+3. 以下示例使用站点别名 `edge`。创建 `/etc/nginx/springbok/edge.inc`，内容为 `set $springbok_revision v1;` 后跟一个 LF。只在现有 `location = /v1/responses` 和 `location = /v1/responses/compact` 内各新增一行 `include /etc/nginx/springbok/edge.inc;`。保留原方法与会话守卫。另在 http 内加入一个仅监听本机 Unix socket 的版本探针，不能放到公网端口。
+
+```nginx
+server {
+    listen unix:/run/springbok-edge.sock;
+    location = / {
+        include /etc/nginx/springbok/edge.inc;
+        return 200 $springbok_revision;
+    }
+}
+```
+
+4. 管理员先在受控变更窗口核对 `nginx -t`、平滑重载与原服务可用性，再以 root 运行 `/usr/local/sbin/springbok-nginx --baseline edge`，保留返回的 `baseline`。它覆盖 `nginx -T` 输出中除本片段内容外的配置图。其他站点变化也可能要求重新审阅、重算并同步登记，不能自动采纳漂移。root 在 `/etc/nginx/springbok/edge.json` 按下例填写经核实的连接、实例、项目、应用、回环端口和摘要。`instance` 对应 `instanceId`。`versions` 限 `[1]`、`[2]` 或 `[1,2]`，决定能切换到哪个版本。
+
+```json
+{"target":{"connection":"00000000-0000-4000-8000-000000000001","project":"sb-edge","instance":"00000000-0000-4000-8000-000000000002","app":"gateway-standalone","port":4200},"baseline":"sha256:1111111111111111111111111111111111111111111111111111111111111111","versions":[1,2]}
+```
+
+5. Access 管理员用自己的同源会话和 CSRF 调用 `POST /api/admin/ssh/nginx-binding`。请求为 `{instanceId,previousTaskId,revision,site,baseline,versions}`，使用最新健康父任务，首次 `revision: null`，`site: "edge"`，摘要和版本范围与主机策略一致。别名匹配 `^[a-z][a-z0-9-]{0,30}$`。同一连接的站点只能绑定一个实例。读取 `GET /api/admin/ssh` 的 `instances[].nginxBinding` 获得当前修订 UUID。变更须回传该值，撤销时将 `site`、`baseline`、`versions` 同时设为 `null`。重新登记使旧预览失效，不撤回已经派发的操作。
+
+模板 1 只设置版本标记。模板 2 把标记改为 `v2`，只追加 `proxy_set_header Content-Encoding $http_content_encoding;` 和 LF。模板不能下发任意指令。切换前校验当前片段和活动代际，在私有命名空间对候选执行 `nginx -t`，复核旧摘要，再同目录原子替换、平滑 reload，重新连接本机探针检查代际。锁保持到应用核验完成。联合更新先检查镜像，再切换代理并仅重建应用，要求新旧应用能兼容切换窗口。失败时仅在片段仍为本次候选时恢复旧值，并核对运行版本和原容器健康。若应用已经切换、无法证明原状态或遭遇第三方改动，保留 `unknown`，不得盲目回退应用或覆盖现场。验收还须从实际入口分别测试普通 JSON、Zstd、compact、流式首帧与结束帧、WebSocket、鉴权拒绝和非白名单头隔离。
 
 ### Gateway API 鉴权与密钥轮换
 
@@ -95,7 +123,7 @@ SSH 更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Re
 [{"id":"demo-api","repository":"ghcr.io/example/api","source":"Example/Api"}]
 ```
 
-在该公开仓库提交 `.sba/vps.json`。只允许以下五个字段，UTF-8 无 BOM，最大 4096 字节，键不可重复，不使用转义或指数写法。ID 和仓库须与登记完全一致；容器端口为 1–65535 整数；将示例摘要替换为经核实的实际镜像 SHA-256。
+在该公开仓库提交 `.sba/vps.json`。版本 1 只允许以下五个字段，UTF-8 无 BOM，最大 4096 字节，键不可重复，不使用转义或指数写法。ID 和仓库须与登记完全一致；容器端口为 1–65535 整数；将示例摘要替换为经核实的实际镜像 SHA-256。
 
 ```json
 {
@@ -109,6 +137,8 @@ SSH 更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Re
 
 首次部署或更新输入经审阅的完整 40 位小写提交 SHA，不填分支、标签或镜像摘要。预览匿名读取固定提交，不跟随重定向。核对来源、提交、声明文件摘要、镜像和端口后确认；执行前再次读取，字节变化或不可用即停止。更新不允许更换容器端口。核验、重启、回滚使用原实例和健康历史，不依赖仓库在线。这个文件不授权新目标，不执行仓库的 Compose，也不证明镜像由该提交构建。Gateway 保留独立审核流程。
 
+已绑定站点的 HTTP 应用可在联合更新时使用版本 2。将上例 `schemaVersion` 改为 `2`，另加 `"imageCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"` 和 `"nginx":{"version":2,"contentEncoding":true}` 两个顶层字段。`imageCommit` 是目标镜像 OCI revision，顶层 API `commit` 是声明所在的 Git 提交，两者分别校验。API 还须附带相同的模板、镜像提交和查询得到的旧片段 hash。首装先用版本 1，再由管理员登记。Gateway 使用固定配置档和部署 API 声明，不读取 HTTP 应用清单。
+
 ### 推送失败与验证
 
 同一管理员一次执行一个推送。SSH 使用独立的按管理员分隔的定时器，不占用 SBA 队列的闹钟；定时器只保存所有者标识，任务和凭据仍在原连接保险库。定时器未能及时登记时不接受新任务。提交响应丢失时，先按原任务编号刷新核对。
@@ -119,7 +149,7 @@ SSH 更新和回滚仅对 Gateway 执行 `--no-deps`，核对原 PostgreSQL、Re
 
 故障码仅标识已知阶段，例如 `SSH_CONNECT_FAILED`、`PORT_BIND_FAILED`、`ENV_CHECKSUM_DRIFT`、`ARCH_MISMATCH`、`IMAGE_PULL_FAILED`。不返回命令原文、环境或 stderr；拉取失败不等于密码错误。
 
-仅当首装、更新或镜像回滚收到了与任务绑定的 `COMPOSE_EXIT`（命令已非零退出）或 `POSTCHECK_FAILED`（完成后核验失败），登录管理员才能选择“核实原状并终止”。`POST /api/admin/ssh/abort` 绑定 `taskId` 与当前连接 `revision`，要求同源和 CSRF。远端与部署共用互斥锁，不能有该任务的完成文件。首装须已无项目目录、容器、网络或卷，且端口可绑定；已有实例必须保留开始标记，原健康回执、容器 ID、镜像、配置和现场一致。复核通过才记 `aborted` 并解除阻止。此操作不清理、不恢复数据，也不证明业务成功。断线、超时、旧任务缺证、换钥、现场漂移或残留均不得据此解锁。
+仅当不带受管 Nginx 的首装、更新或镜像回滚收到了与任务绑定的 `COMPOSE_EXIT`（命令已非零退出）或 `POSTCHECK_FAILED`（完成后核验失败），登录管理员才能选择“核实原状并终止”。`POST /api/admin/ssh/abort` 绑定 `taskId` 与当前连接 `revision`，要求同源和 CSRF。远端与部署共用互斥锁，不能有该任务的完成文件。首装须已无项目目录、容器、网络或卷，且端口可绑定；已有实例必须保留开始标记，原健康回执、容器 ID、镜像、配置和现场一致。复核通过才记 `aborted` 并解除阻止。此操作不清理、不恢复数据，也不证明业务成功。断线、超时、旧任务缺证、换钥、现场漂移或残留均不得据此解锁。
 
 锁定的 SSH 客户端 `@workeryard/undershell` 仍为实验版本；生产启用前需另行评估依赖、主机密钥算法、Worker 限额、出站连通性和备份恢复。开发验证：`node --test tests/cloud/vps.test.mjs tests/ssh-iap.test.mjs tests/ssh-remote.test.mjs`、`node tests/browser/vps.mjs`。可选 `node tests/cloud/ssh-loopback.mjs` 需要本地 Python 和 Paramiko，覆盖直连与模拟 IAP 的回环 SSH；`GATEWAY_DEPLOY_DIR` 指向受信 Gateway 的 `deploy` 可核对跨仓文件并隔离渲染。模拟 Docker 和合成身份不证明生产部署成功。
 

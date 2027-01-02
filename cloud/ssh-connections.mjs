@@ -19,6 +19,7 @@ export function initialize(vault, owner) {
     sql.exec('CREATE INDEX ssh_slot ON ssh_tasks(slot)');
   } else need(tables.length === 2);
   ensureFailures(sql);
+  sql.exec('CREATE TABLE IF NOT EXISTS ssh_nginx (instance TEXT PRIMARY KEY, slot TEXT NOT NULL UNIQUE, binding TEXT NOT NULL)');
   return sql;
 }
 

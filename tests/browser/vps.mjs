@@ -170,6 +170,20 @@ try {
   assert.ok(!b.requests.some(r => r.path.endsWith('/ssh/abort')));
   await press('确认核实并终止'); await ssh.getByText(/已核实原状并终止/).waitFor();
   assert.equal(b.requests.filter(r => r.path.endsWith('/ssh/submit')).length,8);
+  const history = (await f.call('/api/admin/ssh',{token:b.auth.token})).json();
+  b.auth.intercept = async route => {
+    if (!route.request().url().endsWith('/api/admin/ssh')) return false;
+    const tasks = ['restored','healthy','unknown'].map(status => ({ status, created:Date.now(),
+      plan:{ ...submitted.plan, taskId:crypto.randomUUID(), action:status === 'healthy' ? 'update' : 'nginx', nginx:{desired:{version:2}} } }));
+    await route.fulfill({ json:{...history,tasks} }); return true;
+  };
+  await press('刷新 SSH');
+  await ssh.getByText(/更新 Nginx 片段 · 目标 Nginx v2 · 已恢复原配置，原服务健康/).waitFor();
+  await ssh.getByText(/更新镜像 · 目标 Nginx v2 · Nginx 与容器核验通过/).waitFor();
+  await ssh.getByText(/更新 Nginx 片段 · 目标 Nginx v2 · 结果未知，后续写入已阻止/).waitFor();
+  assert.equal(await ssh.getByText('核对原任务').count(),1);
+  assert.equal(await ssh.getByText('核实原状并终止').count(),0);
+  assert.ok(await ssh.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   assert.equal(b.state.dispatches,0);
   assert.deepEqual(b.errors, []); console.log('VPS browser flow passed');
 } finally { await b.close(); }

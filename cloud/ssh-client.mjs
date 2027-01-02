@@ -30,7 +30,7 @@ export async function executeSsh(connection, credential, payload, transport) {
   }
   try {
     const result = await client.exec(remoteCommand, { stdin: JSON.stringify(payload), maxOutputBytes: 1024,
-      signal: AbortSignal.timeout(['collect','reconcile'].includes(payload.mode) ? 90000 : 25000) });
+      signal: AbortSignal.timeout(['collect','reconcile','nginx'].includes(payload.mode) || payload.plan?.nginx ? 90000 : 25000) });
     checkVps(!result.truncated && !result.exitSignal && result.exitStatus === 0);
     return JSON.parse(result.stdout);
   } finally { await client.close(); }

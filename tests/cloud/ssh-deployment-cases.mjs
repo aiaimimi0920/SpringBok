@@ -70,6 +70,37 @@ test('deployment SSH never exposes a cancelled install on a different granted po
   assert.equal((await call('plan',{...target,...initial})).plan.latest,plan.taskId);
 });
 
+test('Gateway release reads use only the server GitHub credential, including fresh tag checks before signing',async t => {
+  const { call,target,start,state,run,vault } = await setup(t);
+  const github = releaseFixture(state), provider = state.provider;
+  let blocked = false;
+  state.provider = async (request,context) => {
+    if (new URL(request.url).hostname !== 'api.github.com') return provider(request,context);
+    if (blocked || !request.headers.has('authorization')) return new Response('limit',{status:403});
+    return provider(request,context);
+  };
+  await start();
+  const fresh = { ...target,instanceId:null,previousTaskId:null };
+  const { releases } = await call('releases',fresh);
+  const install = await call('plan',{...target,...initial});
+  await run(install,credentials);
+  const base = { ...target,...head(install) };
+  assert.equal((await call('releases',base)).current,artifact.tag);
+  const draft = { ...base,action:'update',image:null,release:releases[0] };
+  assert.equal((await call('plan',draft)).plan.image,next);
+  const root = 'https://api.github.com/repos/aiaimimi0920/Gateway/';
+  assert.deepEqual(github.requests.map(r=>r.url),[...Array(3).fill(root+'releases?per_page=20'),root+'commits/refs/tags/V1.10.0']);
+  for (const request of github.requests) {
+    assert.equal(request.method,'GET');
+    assert.equal(request.headers.get('authorization'),'Bearer '+flags.SBA_GITHUB_TOKEN);
+    assert.ok(!request.headers.has('cookie') && !request.headers.has('x-csrf-token'));
+  }
+  blocked = true;
+  await call('releases',base,409);
+  assert.deepEqual(await call('plan',draft,409),{error:'ssh-preflight-failed',code:'RELEASE_CHECK_FAILED'});
+  assert.ok(!JSON.stringify(await (await vault()).rawPush()).includes(flags.SBA_GITHUB_TOKEN));
+});
+
 test('deployment SSH uses short server-bound tickets, exact parents, atomic admission and historical rollback',async t => {
   const { call,target,start,run,vault,state,key } = await setup(t);
   releaseFixture(state); await start();

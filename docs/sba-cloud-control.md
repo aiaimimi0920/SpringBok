@@ -15,7 +15,7 @@
 启用需管理员另行核查以下条件，不能直接把示例占位符部署：
 
 - `ENABLE_SBA=yes`。
-- Worker secret `SBA_GITHUB_TOKEN`：只授予所选仓库所需源码读取、Actions dispatch/run/artifact 权限。
+- Worker secret `SBA_GITHUB_TOKEN`：只授予所选仓库所需源码读取、Actions dispatch/run/artifact 权限。启用 SSH Gateway 版本选择时也用于固定仓库的 Releases 和完整标签提交只读查询，无需为 Gateway 添加 Actions 写入权限。见 [VPS 版本选择](../ai-docs/vps.md)。
 - Worker secret `SBA_APPLICATION_SECRETS`：JSON 对象，键为 manifest/policy 声明的 secret 名称，值为非空字符串；不要把秘密写入配置仓库。
 - `SBA_POLICY`：JSON 字符串，精确包含 `github, sourceSha, environment, configuration, secretNames, runnerOrigin`。`configuration` 仅公开配置；`sourceSha` 为应用完整 40 位 SHA。
 - `github` 精确包含 `repository, repositoryId, applicationRepository, workflowId, workflowPath, ref, executorSha`；repository 为 owner/name，repositoryId/workflowId 使用真实 GitHub 身份；workflowPath 为平台固定 Windows 或 Linux 路径且必须匹配应用 runtime；ref 必须为 `sba-executor-<executorSha>`，executorSha 为已审阅完整 SHA。

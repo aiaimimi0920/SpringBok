@@ -27,7 +27,7 @@ export async function provision(f, endpoint, installKey = () => {}) {
       body:JSON.stringify(body) });
     const text = await response.text();
     for (const secret of [key,grant.keySha256,host.publicKey,endpoint.fingerprint,endpoint.host,'PRIVATE KEY','"sealed"',
-      'serviceAccount','"username"','"fingerprint"',f.bindings.CONNECTIONS_ENCRYPTION_KEY].filter(Boolean)) assert.ok(!text.includes(secret));
+      'serviceAccount','"username"','"fingerprint"',f.bindings.CONNECTIONS_ENCRYPTION_KEY,f.bindings.SBA_GITHUB_TOKEN].filter(Boolean)) assert.ok(!text.includes(secret));
     assert.equal(response.status,status,`${route}: ${response.status} ${JSON.parse(text).error ?? ''}`);
     assert.equal(response.headers.get('cache-control'),'no-store');
     const value = JSON.parse(text);

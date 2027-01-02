@@ -4,6 +4,8 @@
 
 ## 当前任务
 
+**VPS-17 · Codex（本地定向通过）**：[Gateway SSH 发布列表和标签预览](../ai-docs/vps.md)共用控制面 GitHub 认证，保留无凭据环境的匿名读取、完整标签提交与镜像校验。生产旧版复现列表和预览 409。workerd VPS、部署 Key、管理 Key 和管理站 55/55，发布解析和重定向拒绝、文档 6/6、示例及构建通过。下一步核对 PR/main 检查、控制面发布及真实 Key 预览。不提交 Gateway 任务，不改 VPS 配置。
+
 **VPS-16 · Codex（本地完成，待 PR 和线上验证）**：[普通部署 key](../ai-docs/api.md) 按 owner 和精确目标授权 SSH Compose，复用 SSH 账本、短票、现场回执及恢复锁。Linux 云 378/378，根合同与安全 493 过、14 跳过，新增跨端口隔离后部署 key 定向 6/6。管理站与 VPS 浏览器、SSH 指纹回环、文档 6/6、示例及构建通过。[隔离实测](ssh-compose-test.md) 在本地 Linux、OpenSSH、Docker Compose 完成 HTTP 服务首装、错误镜像拒绝、同实例升级、独验和回滚，独立 Nginx 副本配置未变，HTTP/SSE/WS 冒烟通过。未验证真实 IAP、生产 Nginx、限流容量或真实 Gateway 升级。固定的 Gateway 模板到 012，当前上游已增加 013，跨仓最新模板比对不通过，保留原实例绑定。下一步核对精确 PR/main CI，另审迁移及线上授权与验收。未发布或修改生产配置。
 
 **VPS-15 · Codex（本地定向通过）**：[Gateway 版本预览](../ai-docs/vps.md)改用完整 Git 标签引用，兼容仅按摘要预取的唯一镜像，区分 GitHub、仓库读取和镜像检查失败。真实带认证只读请求复现旧路径 422、新路径 200；匿名请求遇限流。workerd VPS、Linux SSH/IAP 12 项、直连与模拟 IAP 回环、文档 6 项、示例及站点构建通过。Linux 容器全测：云 369/373（root 触发节点保护），LF 根合同及安全 492 过、14 跳过、1 败（缺 systemd-analyze）。下一步核对 PR/main Linux CI；未发布、未验真实 VPS，不改凭据、模板或业务实例。

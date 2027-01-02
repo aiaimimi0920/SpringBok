@@ -88,7 +88,7 @@ AI 应在该授权范围内固定 SHA、审阅 plan 并提交；已有任务先�
 | --- | --- |
 | GET services | 返回 `channel=ssh-compose`、脱敏 `connections` 和精确授权的 `services`。连接只给 UUID、状态、修订号和 `direct` / `iap`。每个服务含目标、仓库、父版本、最后健康回执 `current`、最近任务 `latest`、状态和历史健康摘要 `images`。未首装时 `current` 为空。 |
 | POST versions | 目标和父版本。通过 SSH 校验现场容器、镜像 ID、摘要与健康，并返回 `image`、`version` 和 `sourceCommit`，不依赖 GitHub。旧手填摘要可能没有版本记录，优先使用此接口。无法识别的标签返回 `null`，不能用模板提交代替应用提交。 |
-| POST releases | Gateway 目标和父版本。返回稳定版 `releases` 及匹配的 `current` 版本。新装可传空父版本。 |
+| POST releases | Gateway 目标和父版本。返回稳定版 `releases` 及匹配的 `current` 版本。新装可传空父版本。控制面自行读取 GitHub，客户端只需 Deployment API Key，勿传 GitHub 凭据。查询失败时可用 `versions` 独立核对现场版本。 |
 | POST plan | 目标、父版本、`action` 和下述镜像选择。`install` 首装，`update` 同实例更新，`rollback` 只传该实例历史健康的另一 `image`，不回退数据。 |
 | POST verify | 目标、父版本、`action: "verify"` 和当前 `image`，生成独立核验计划。仍需确认并提交，不重建容器。 |
 | POST submit | 只传原样的 `plan`、`expiresAt`、`confirmation` 和 `credentials`。仅 Gateway 首装需两项不同的业务秘密 `{"management":"…","apiKey":"…"}`，各 32–128 位字母数字、下划线或连字符。其余一律 `null`。不得传部署 key。 |
